@@ -1,0 +1,71 @@
+{
+  "name": "@gosiedigital/better-auth-helpdesk",
+  "version": "0.0.1",
+  "description": "Headless helpdesk plugin for Better Auth: tickets, conversations, contacts and permissions on your existing auth and database.",
+  "license": "MIT",
+  "author": "GosieDigital",
+  "homepage": "https://github.com/GosieDigital/better-auth-helpdesk#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/GosieDigital/better-auth-helpdesk.git"
+  },
+  "bugs": "https://github.com/GosieDigital/better-auth-helpdesk/issues",
+  "keywords": [
+    "better-auth",
+    "better-auth-plugin",
+    "helpdesk",
+    "support",
+    "tickets",
+    "headless"
+  ],
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./dist/types/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./client": {
+      "types": "./dist/types/client.d.ts",
+      "default": "./dist/client.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "CHANGELOG.md"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "packageManager": "bun@1.5.0",
+  "scripts": {
+    "build": "bun scripts/build.ts",
+    "check": "bash scripts/check.sh",
+    "format": "biome check --write .",
+    "lint": "biome check --error-on-warnings .",
+    "typecheck": "tsc --noEmit",
+    "test": "bun test tests",
+    "test:postgres": "bun test ./tests/postgres.integration.ts",
+    "test:package": "bash scripts/package-smoke.sh",
+    "test:compat": "bash scripts/compat.sh",
+    "size": "bun scripts/size.ts",
+    "bench": "bun scripts/bench.ts",
+    "prepack": "bun run build"
+  },
+  "dependencies": {
+    "zod": "^4.3.6"
+  },
+  "peerDependencies": {
+    "better-auth": ">=1.7.21 <1.8.0 || >=1.8.0-beta.13 <1.8.0",
+    "better-call": "^1.4.0"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.11",
+    "@types/bun": "1.5.0",
+    "@types/pg": "8.23.1",
+    "better-auth": "1.7.31",
+    "pg": "8.23.1",
+    "typescript": "7.1.2"
+  }
+}
