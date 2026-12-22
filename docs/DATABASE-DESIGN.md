@@ -19,6 +19,7 @@ Columns and indexes are in [`src/plugin/schema.ts`](../src/plugin/schema.ts). Re
 - Foreign keys cascade from ticket to conversation to message only.
 - **On MySQL, Better Auth's own migration creates no foreign keys.** Nothing here relies on them: what is deleted is
   deleted table by table.
+- Without foreign keys, a ticket or message that a user files at the very moment they are deleted can keep their id.
 - When Better Auth deletes a user, references to them become NULL; the texts they wrote stay. The plugin does this itself,
   because of MySQL. Deleting the row of a user by other means leaves the old id there.
 - There is deliberately no foreign key to `organization`: single-tenant mode has no such table. After

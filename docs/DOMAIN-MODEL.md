@@ -36,7 +36,8 @@ Avoid "user" for a customer and "customer" for an organization.
 - A closed ticket takes no public messages from anyone. An agent can reopen it, or add internal notes.
 - `closedAt` is set on closing and cleared on reopening.
 
-**Version** starts at 1 and rises with every write to the ticket, including messages. Send it back as
+**Version** starts at 1 and rises when somebody changes the ticket or adds a message or conversation, but not when its
+assignee is deleted or its contact merged. Send it back as
 `expectedVersion` to be told (`TICKET_CONFLICT`) if anything happened in between. Without it, the update
 still fails rather than overwrite a write that lands at the same moment.
 

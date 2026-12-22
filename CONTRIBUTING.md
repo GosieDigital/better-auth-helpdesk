@@ -71,8 +71,7 @@ Commit the file it creates. A change that users will not notice gets an empty on
 bun run changeset --empty
 ```
 
-Versions and `CHANGELOG.md` are generated from these files. Do not edit either by hand. The one exception is 0.0.1
-itself, which [has no changeset](docs/RELEASING.md#the-first-release-001).
+Versions and `CHANGELOG.md` are generated from these files. Do not edit either by hand. The one exception was 0.0.1.
 
 ## Working with Claude Code
 

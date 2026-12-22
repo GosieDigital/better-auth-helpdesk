@@ -73,7 +73,7 @@ visitor's token. Both work in 1.7.21, so we raised the minimum instead of carryi
 | `mergeSchema`                                                                                                              | `better-auth/db`     |
 | Types: `BetterAuthPlugin`, `AuthContext`, `DBAdapter`, `Where`, `User` and others                                          | `better-auth`        |
 | Type: `BetterAuthClientPlugin`                                                                                             | `better-auth/client` |
-| Tables `organization`, `member` and `team`, read through the adapter                                                       | –                    |
+| Tables `user`, `organization`, `member`, `team` and `teamMember`, read through the adapter                                 | –                    |
 
 Between 1.7.31 and 1.8.0-beta.13, the adapter, transaction, schema and client plugin types we use do not
 differ. No version switches exist in the code.

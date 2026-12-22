@@ -57,6 +57,9 @@ What the numbers say:
 - A list of a team's tickets has no index of its own. In a very large scope with few tickets of that team it reads many
   rows.
 
+- Deleting a user in Better Auth looks through all tickets and messages for their id, because no index starts with it. With
+  millions of messages, delete users when little is going on.
+
 No optimization has been made on the basis of these numbers; nothing in them called for one. Choices that
 save database round trips by design: events without a listener are not stored, and events delivered right
 away are stored already claimed.

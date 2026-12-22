@@ -38,28 +38,28 @@ or a revoked session loses access with the next request.
 
 ## Built-in roles
 
-| Permission                                                              | `admin` | `agent` | `restricted` | `viewer` |
-| ----------------------------------------------------------------------- | ------- | ------- | ------------ | -------- |
-| `ticket:read`: every ticket                                             | ✓       | ✓       |              | ✓        |
-| `ticket:read-assigned`: tickets assigned to the agent                   | ✓       | ✓       | ✓            |          |
-| `ticket:read-team`: tickets assigned to one of their teams              | ✓       | ✓       | ✓            |          |
-| `ticket:read-unassigned`: tickets without agent and team                | ✓       | ✓       |              |          |
-| `ticket:create`                                                         | ✓       | ✓       | ✓            |          |
-| `ticket:update`                                                         | ✓       | ✓       | ✓            |          |
-| `ticket:assign`                                                         | ✓       | ✓       | ✓            |          |
-| `conversation:read`: public messages                                    | ✓       | ✓       | ✓            | ✓        |
-| `conversation:create`                                                   | ✓       | ✓       | ✓            |          |
-| `message:create`                                                        | ✓       | ✓       | ✓            |          |
-| `message:read-internal`                                                 | ✓       | ✓       | ✓            | ✓        |
-| `message:create-internal`                                               | ✓       | ✓       | ✓            |          |
-| `contact:read`: every contact                                           | ✓       | ✓       |              | ✓        |
-| `contact:read-visible`: single contacts with a ticket the agent can see | ✓       | ✓       | ✓            |          |
-| `contact:create` (needs `contact:read`: it returns an existing contact) | ✓       | ✓       |              |          |
-| `contact:update` (needs `contact:read`)                                 | ✓       | ✓       |              |          |
-| `contact:merge` (needs `contact:read` and `ticket:read`)                | ✓       |         |              |          |
-| `contact:delete` (needs `contact:read` and `ticket:read`)               | ✓       |         |              |          |
-| `contact:export` (needs also `ticket:read` and `conversation:read`)     | ✓       |         |              |          |
-| `helpdesk:admin`: dead events                                           | ✓       |         |              |          |
+| Permission                                                                          | `admin` | `agent` | `restricted` | `viewer` |
+| ----------------------------------------------------------------------------------- | ------- | ------- | ------------ | -------- |
+| `ticket:read`: every ticket                                                         | ✓       | ✓       |              | ✓        |
+| `ticket:read-assigned`: tickets assigned to the agent                               | ✓       | ✓       | ✓            |          |
+| `ticket:read-team`: tickets assigned to one of their teams                          | ✓       | ✓       | ✓            |          |
+| `ticket:read-unassigned`: tickets without agent and team                            | ✓       | ✓       |              |          |
+| `ticket:create`                                                                     | ✓       | ✓       | ✓            |          |
+| `ticket:update`                                                                     | ✓       | ✓       | ✓            |          |
+| `ticket:assign`                                                                     | ✓       | ✓       | ✓            |          |
+| `conversation:read`: public messages                                                | ✓       | ✓       | ✓            | ✓        |
+| `conversation:create`                                                               | ✓       | ✓       | ✓            |          |
+| `message:create`                                                                    | ✓       | ✓       | ✓            |          |
+| `message:read-internal`                                                             | ✓       | ✓       | ✓            | ✓        |
+| `message:create-internal`                                                           | ✓       | ✓       | ✓            |          |
+| `contact:read`: every contact                                                       | ✓       | ✓       |              | ✓        |
+| `contact:read-visible`: single contacts with a ticket the agent can see             | ✓       | ✓       | ✓            |          |
+| `contact:create` (needs `contact:read`: it returns an existing contact)             | ✓       | ✓       |              |          |
+| `contact:update` (needs `contact:read`)                                             | ✓       | ✓       |              |          |
+| `contact:merge` (needs `contact:read` and `ticket:read`)                            | ✓       |         |              |          |
+| `contact:delete` (needs `contact:read` and `ticket:read`)                           | ✓       |         |              |          |
+| `contact:export` (needs also `contact:read`, `ticket:read` and `conversation:read`) | ✓       |         |              |          |
+| `helpdesk:admin`: dead events                                                       | ✓       |         |              |          |
 
 **Everything about a ticket needs permission to see it**, next to the permission named above: `ticket:read`, or a
 narrower one that covers this ticket. Without any of them the answer is `HELPDESK_FORBIDDEN`. If there is one, but not

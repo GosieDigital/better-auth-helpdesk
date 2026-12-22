@@ -5,12 +5,12 @@ public issue.
 
 ## Who can do what
 
-| Caller             | Proves it with                                                                      | Can reach                                                          |
-| ------------------ | ----------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
-| Agent              | Better Auth session plus a helpdesk role in the scope                               | What the role's [permissions](PERMISSIONS.md) allow, in that scope |
-| Signed-in customer | Better Auth session                                                                 | Their own tickets in the named scope                               |
-| Visitor            | Access token                                                                        | One ticket                                                         |
-| Server code        | Being in your process (`auth.api.ingest…`, `issue…`, `revoke…`, `sweep…`, `purge…`) | Everything. These operations have no HTTP route.                   |
+| Caller             | Proves it with                                                                                 | Can reach                                                          |
+| ------------------ | ---------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| Agent              | Better Auth session plus a helpdesk role in the scope                                          | What the role's [permissions](PERMISSIONS.md) allow, in that scope |
+| Signed-in customer | Better Auth session                                                                            | Their own tickets in the named scope                               |
+| Visitor            | Access token                                                                                   | One ticket                                                         |
+| Server code        | Being in your process (`auth.api.ingest…`, `issue…`, `revoke…`, `sweep…`, `purge…`, `number…`) | Everything. These operations have no HTTP route.                   |
 
 ## Tenant isolation
 

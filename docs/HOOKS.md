@@ -38,19 +38,19 @@ detected; on SQLite they wait forever.
 
 ## After hooks: react to what happened
 
-| Hook                       | Event                  | When                                                                                    |
-| -------------------------- | ---------------------- | --------------------------------------------------------------------------------------- |
-| `afterTicketCreate`        | `ticket.created`       |                                                                                         |
-| `afterTicketUpdate`        | `ticket.updated`       | Subject, status or priority changed. Also when a customer's reply reopens the ticket.   |
-| `afterTicketAssigned`      | `ticket.assigned`      | Agent or team changed.                                                                  |
-| `afterTicketClosed`        | `ticket.closed`        | In addition to `ticket.updated`.                                                        |
-| `afterConversationCreated` | `conversation.created` |                                                                                         |
-| `afterMessageSend`         | `message.sent`         | An agent wrote. **Check `visibility`** before you notify a customer.                    |
-| `afterMessageReceived`     | `message.received`     | A customer wrote.                                                                       |
-| `afterContactUpdate`       | `contact.updated`      | An agent changed name or address. Not when an account did.                              |
-| `afterContactMerge`        | `contact.merged`       | `sourceId` and `targetId`.                                                              |
-| `afterContactDelete`       | `contact.deleted`      | `mode` is `anonymize` or `erase`. The record is gone; delete your own copies by its id. |
-| `afterContactExport`       | `contact.exported`     | For every page of an export.                                                            |
+| Hook                       | Event                  | When                                                                                                              |
+| -------------------------- | ---------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `afterTicketCreate`        | `ticket.created`       |                                                                                                                   |
+| `afterTicketUpdate`        | `ticket.updated`       | Subject, status or priority changed. Also when a customer's reply reopens the ticket.                             |
+| `afterTicketAssigned`      | `ticket.assigned`      | Agent or team changed.                                                                                            |
+| `afterTicketClosed`        | `ticket.closed`        | In addition to `ticket.updated`.                                                                                  |
+| `afterConversationCreated` | `conversation.created` |                                                                                                                   |
+| `afterMessageSend`         | `message.sent`         | An agent wrote. **Check `visibility`** before you notify a customer.                                              |
+| `afterMessageReceived`     | `message.received`     | A customer wrote.                                                                                                 |
+| `afterContactUpdate`       | `contact.updated`      | An agent changed name or address. Not when an account did.                                                        |
+| `afterContactMerge`        | `contact.merged`       | `sourceId` and `targetId`.                                                                                        |
+| `afterContactDelete`       | `contact.deleted`      | `mode` is `anonymize` or `erase`. Delete your own copies by its id: after `erase` you cannot look it up any more. |
+| `afterContactExport`       | `contact.exported`     | For every page of an export.                                                                                      |
 
 ```ts
 hooks: {

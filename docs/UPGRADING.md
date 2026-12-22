@@ -3,7 +3,7 @@
 ## From 0.0.2 to 0.0.3
 
 **0.0.3 needs a database migration.** It is additive: one new table (`helpdeskCounter`), new columns that are optional
-or have a default, and one index. No existing value is changed. `bun run test:upgrade` does this in CI with databases
+or have a default, and two indexes. No existing value is changed. `bun run test:upgrade` does this in CI with databases
 that the published 0.0.2 has created and filled: Better Auth's own migration on SQLite, PostgreSQL and MySQL, Drizzle on
 PostgreSQL and MySQL, and Prisma on PostgreSQL.
 
@@ -11,10 +11,18 @@ PostgreSQL and MySQL, and Prisma on PostgreSQL.
 
 - **Custom roles:** a role with `conversation:read` and no `ticket:read` can no longer open conversations. Add
   `ticket:read`, or one of the new [narrower permissions](PERMISSIONS.md#restricted-agents).
+- **A role built from `HELPDESK_PERMISSIONS`,** for example `HELPDESK_PERMISSIONS.filter((p) => p !== "helpdesk:admin")`,
+  gets all eight new permissions, and so may merge, delete and export contacts. List its permissions instead.
+- **The built-in `agent`** gets `contact:update`. Define your own `agent` role if yours must not correct contacts.
 - **A custom role called `restricted`** keeps your definition. It replaces the new built-in one.
 - **A custom repository** has to implement the new methods. The plugin refuses to start and names the first missing one.
   See [PROVIDER-CONTRACTS.md](PROVIDER-CONTRACTS.md#what-changed-in-003).
-- **Code that lists contacts** through the repository no longer gets merged or anonymized ones.
+- **Hooks that use the `repository`** they are given: `contacts.list` leaves out merged and anonymized contacts,
+  `contacts.update` needs the `version` you read, and `tickets.create` needs a `number`.
+- **A realtime provider** also receives `contact.updated`, `contact.merged`, `contact.deleted` and `contact.exported`. Their
+  `data` has no `ticketId`.
+- **`expectedVersion`:** opening a conversation now raises the ticket's version, as a message always did. A version read
+  before that is answered with `TICKET_CONFLICT`.
 
 ### Steps
 
@@ -35,6 +43,8 @@ PostgreSQL and MySQL, and Prisma on PostgreSQL.
    Run it once more after the last 0.0.2 instance is gone: tickets that it filed have no number.
 
 5. **Only then** merge or delete contacts. `admin` may do both from the start, so tell your admins to wait.
+   If your mail provider delivers mails again, also wait until it has given up on those from before the upgrade. A mail
+   that 0.0.2 filed is only recognized while its contact has the same address, and would become a second ticket.
 
 **No instance of 0.0.2 may write while contacts are merged or deleted.** It does not lock the contact before it files a
 ticket, so the ticket could stay with the merged contact, where its customer does not find it.

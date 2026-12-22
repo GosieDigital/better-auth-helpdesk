@@ -9,7 +9,9 @@ Restricted agents, ticket numbers, and contacts that can be corrected, merged, e
 **Check your custom roles**
 
 - `conversation:read` alone no longer opens conversations. The role needs `ticket:read` too, or one of the new narrower permissions.
-- There are nine new permissions, and a new built-in role `restricted`. Of the built-in roles, only `admin` may merge, delete and export contacts. If you already have a role called `restricted`, yours stays.
+- There are eight new permissions, and a new built-in role `restricted`. Of the built-in roles, only `admin` may merge, delete and export contacts. If you already have a role called `restricted`, yours stays.
+- **A role built from the exported `HELPDESK_PERMISSIONS` gets the new permissions too,** including merge, delete and export. List what it may do instead.
+- The built-in `agent` may now correct a contact's name and address.
 
 **Check your custom repository,** if you have one. It needs new methods, and the plugin does not start without them. `contacts.update` now takes a version. [What changed](https://github.com/GosieDigital/better-auth-helpdesk/blob/main/docs/PROVIDER-CONTRACTS.md#what-changed-in-003)
 
