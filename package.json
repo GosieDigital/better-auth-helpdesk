@@ -47,6 +47,8 @@
     "typecheck": "tsc --noEmit",
     "test": "bun test tests",
     "test:postgres": "bun test ./tests/postgres.integration.ts",
+    "test:mysql": "bun test ./tests/mysql.integration.ts",
+    "test:orm": "bash scripts/orm.sh",
     "test:package": "bash scripts/package-smoke.sh",
     "test:compat": "bash scripts/compat.sh",
     "size": "bun scripts/size.ts",
@@ -73,6 +75,7 @@
     "better-auth": "1.7.31",
     "husky": "9.1.7",
     "lint-staged": "17.7.1",
+    "mysql2": "3.27.0",
     "pg": "8.23.1",
     "typescript": "7.1.2"
   }
