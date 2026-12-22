@@ -1,15 +1,12 @@
 /** Without control characters: PostgreSQL cannot store NUL, and a line break splits a mail header. */
 export const SINGLE_LINE = /^\P{Cc}+$/u;
 
-const FORMATS: Record<string, RegExp> = {
-  uuid: /^[\da-f]{8}(-[\da-f]{4}){3}-[\da-f]{12}$/i,
-  serial: /^\d{1,9}$/,
-};
-
 /**
- * The format of the ids that this installation generates. Compare only after the database has
- * failed: PostgreSQL throws on a malformed id instead of not finding it, but an id from before a
- * change of `generateId` is still good where the column is text.
+ * Whether the database refused a value because of its format. With UUID and serial ids it does
+ * so instead of not finding a malformed one. PostgreSQL's codes are "invalid text", "out of
+ * range" and "invalid character"; MySQL takes the NaN of a serial id for a column.
  */
-export const idFormat = (generateId: unknown): RegExp =>
-  FORMATS[generateId as string] ?? SINGLE_LINE;
+export function isMalformedValue(error: unknown): boolean {
+  const { code, message, cause } = Object(error);
+  return cause ? isMalformedValue(cause) : /^22(P02|003|021)|'NaN'/.test(`${code} ${message}`);
+}

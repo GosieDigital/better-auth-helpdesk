@@ -4,7 +4,7 @@ import { fromScopeKey, type HelpdeskScope, toScopeKey } from "../core/scope.js";
 import type { Contact, Conversation, Message, Page, PageRequest, Ticket } from "../core/types.js";
 import type { HelpdeskEvent } from "../events/events.js";
 import { decodeCursor, encodeCursor } from "../shared/cursor.js";
-import { SINGLE_LINE } from "../shared/ids.js";
+import { isMalformedValue } from "../shared/ids.js";
 import type { HelpdeskRepository, OutboxRecord } from "./contract.js";
 
 export const MODELS = {
@@ -17,14 +17,11 @@ export const MODELS = {
 } as const;
 
 /** Default repository, on whatever database adapter the host gave Better Auth. */
-export function createBetterAuthRepository(
-  adapter: DBAdapter,
-  ids: RegExp = SINGLE_LINE,
-): HelpdeskRepository {
+export function createBetterAuthRepository(adapter: DBAdapter): HelpdeskRepository {
   // The adapter factory stores `false` here when `transaction()` only runs sequentially.
   const transactions = typeof adapter.options?.adapterConfig.transaction === "function";
-  return build(adapter, ids, transactions, (work) =>
-    adapter.transaction((trx) => work(build(trx, ids, transactions, null))),
+  return build(adapter, transactions, (work) =>
+    adapter.transaction((trx) => work(build(trx, transactions, null))),
   );
 }
 
@@ -32,11 +29,10 @@ type RunTransaction = <T>(work: (repository: HelpdeskRepository) => Promise<T>) 
 
 function build(
   db: DBTransactionAdapter,
-  ids: RegExp,
   transactions: boolean,
   runTransaction: RunTransaction | null,
 ): HelpdeskRepository {
-  const paginate = createPaginate(db, ids);
+  const paginate = createPaginate(db);
   const repository: HelpdeskRepository = {
     capabilities: { transactions },
     transaction: (work) => (runTransaction ? runTransaction(work) : work(repository)),
@@ -292,7 +288,7 @@ async function findOne<T>(
  * id" takes two queries. See ADR 0005.
  */
 const createPaginate =
-  (db: DBTransactionAdapter, ids: RegExp) =>
+  (db: DBTransactionAdapter) =>
   async <T>(
     model: string,
     where: Where[],
@@ -324,7 +320,7 @@ const createPaginate =
 
     const page = from
       ? await sameTime(from.time, limit + 1, from.id).catch((error) => {
-          throw ids.test(from.id) ? error : new HelpdeskError("INVALID_CURSOR");
+          throw isMalformedValue(error) ? new HelpdeskError("INVALID_CURSOR") : error;
         })
       : [];
     let more = page.splice(limit).length > 0;

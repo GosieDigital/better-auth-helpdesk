@@ -170,6 +170,32 @@ describe("found in the 0.0.1 security review", () => {
 });
 
 describe("found in the 0.0.2 reliability review", () => {
+  test("changing a ticket does not show it to a role that cannot read tickets", async () => {
+    const auth = await createAuth({
+      agents: { resolveRoles: () => "writer" },
+      roles: {
+        writer: ["ticket:update", "ticket:assign", "message:create", "message:create-internal"],
+      },
+    });
+    const { headers } = await signUp(auth);
+    const { ticket, conversation } = await auth.api.createHelpdeskCustomerTicket({
+      body: { subject: "S", body: "B" },
+      headers,
+    });
+    const { api } = auth;
+    const message = { conversationId: conversation.id, body: "B" };
+    for (const call of [
+      api.updateHelpdeskTicket({ body: { ticketId: ticket.id }, headers }),
+      api.assignHelpdeskTicket({ body: { ticketId: ticket.id }, headers }),
+      api.sendHelpdeskMessage({ body: message, headers }),
+      api.sendHelpdeskMessage({ body: { ...message, visibility: "internal" }, headers }),
+    ]) {
+      expect(await codeOf(call)).toBe("HELPDESK_FORBIDDEN");
+    }
+    // Their own conversation, as a customer, is not affected.
+    await api.sendHelpdeskCustomerMessage({ body: message, headers });
+  });
+
   test("a visitor's token stops working when the organization is deleted", async () => {
     const auth = await createAuth({
       tenancy: "organization",

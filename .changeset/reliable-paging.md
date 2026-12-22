@@ -10,6 +10,7 @@ A reliability release. There is nothing to migrate.
 - Malformed ids and forged cursors are answered with an error of status 400 instead of 500 on PostgreSQL and MySQL.
 - Messages that contain NUL characters can be stored on PostgreSQL. The characters are removed.
 - Visitors' access tokens stop working as soon as their organization is deleted, not only once its helpdesk is purged.
+- A custom role without `ticket:read` could still see a ticket in the answer when it changed one or wrote a message. This now needs `ticket:read` too. The built-in roles have it.
 - A repeated request with an idempotency key gets the stored message even if the ticket was closed in the meantime.
 
 **Changed**

@@ -221,3 +221,13 @@ describe("found in the 0.0.2 reliability review", () => {
     expect(database.query("SELECT * FROM helpdeskMessage").all()).toHaveLength(2);
   });
 });
+
+test("a database failure is not blamed on an id of an unusual format", async () => {
+  // A mail webhook would drop the message for good after a 400.
+  const database = new Database(":memory:");
+  const auth = await createAuth({}, { database, advanced: { database: { generateId: "uuid" } } });
+  await auth.api.ingestHelpdeskTicket({ body: mail }); // Better Auth checks the schema once.
+  database.run("DROP TABLE helpdeskContact");
+  const call = auth.api.ingestHelpdeskTicket({ body: { ...mail, organizationId: "legacy-id" } });
+  await expect(call).rejects.toThrow("no such table");
+});

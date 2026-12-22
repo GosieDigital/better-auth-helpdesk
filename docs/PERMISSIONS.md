@@ -47,6 +47,9 @@ or a revoked session loses access with the next request.
 | `contact:create` (needs `contact:read` too: it returns an existing contact) | ✓       | ✓       |          |
 | `helpdesk:admin` (dead events)                                              | ✓       |         |          |
 
+Changing a ticket or writing a message returns the ticket. So `ticket:update`, `ticket:assign`, `message:create`
+and `message:create-internal` need `ticket:read` too.
+
 Add or replace roles:
 
 ```ts

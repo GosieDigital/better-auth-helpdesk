@@ -32,6 +32,7 @@ public issue.
   Show agents that flag. The name is a claim too: the first one given for an address stays.
 - Customer responses are built from allow-lists. Internal notes, assignee, priority and agents' ids are not
   in them, nor is `updatedAt`, which would show when a note was written.
+  With `generateId: "serial"`, a gap between the ids of two messages can still hint at one. Random ids do not.
 - Sessions are checked against the database, not the cookie cache, so a revoked session stops working at once.
 - Responses with data are marked `Cache-Control: no-store`.
 

@@ -14,7 +14,7 @@ import {
   type Ticket,
 } from "../core/types.js";
 import type { OutboxRecord } from "../repositories/contract.js";
-import { SINGLE_LINE } from "../shared/ids.js";
+import { isMalformedValue, SINGLE_LINE } from "../shared/ids.js";
 import { agentAccess, customerAccess, publicScope, submitterAccess } from "./access.js";
 import type { HelpdeskRuntime } from "./runtime.js";
 
@@ -578,7 +578,7 @@ export function createEndpoints(runtimeFor: (context: AuthContext) => HelpdeskRu
 const createRespond =
   (runtimeFor: (context: AuthContext) => HelpdeskRuntime) =>
   async <T>(
-    { context, body, query }: { context: AuthContext; body?: unknown; query?: unknown },
+    { context }: { context: AuthContext },
     run: (runtime: HelpdeskRuntime) => Promise<T>,
   ): Promise<T> => {
     // Our own transaction could not join the host's: SQLite would wait for itself forever, and
@@ -600,11 +600,7 @@ const createRespond =
       if (error instanceof HelpdeskError) {
         throw APIError.from(error.status, { code: error.code, message: error.message });
       }
-      // PostgreSQL throws on a malformed id. Logged in case it was something else.
-      const odd = Object.entries(body ?? query ?? {}).some(
-        ([field, value]) => field.endsWith("Id") && value && !runtime.ids.test(value),
-      );
-      if (error instanceof APIError || !odd) throw error;
+      if (!isMalformedValue(error)) throw error;
       runtime.logError("Malformed id", error);
       throw APIError.from("BAD_REQUEST", { code: "VALIDATION_ERROR", message: "Invalid id" });
     }

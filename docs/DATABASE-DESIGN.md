@@ -30,8 +30,8 @@ warning at startup if there are none, and refuses to start if you set `requireTr
 | MySQL, `mysql2` pool                             | yes                               | **Tested**, with random and serial ids                   |
 | SQLite, `bun:sqlite`                             | yes                               | **Tested**                                               |
 | SQLite, `node:sqlite`                            | yes                               | Smoke test only: filing and reading a ticket             |
-| Drizzle on PostgreSQL or MySQL                   | **only with `transaction: true`** | **Tested**, with that option                             |
-| Prisma on PostgreSQL                             | **only with `transaction: true`** | **Tested**, with that option                             |
+| Drizzle on PostgreSQL or MySQL                   | **only with `transaction: true`** | **Tested**, with that option and random ids              |
+| Prisma on PostgreSQL                             | **only with `transaction: true`** | **Tested**, with that option and random ids              |
 | Prisma on MySQL                                  | –                                 | **Not supported**, see below                             |
 | Drizzle on `bun:sqlite` or `better-sqlite3`      | **no, whatever the option says**  | **Not supported**, see below                             |
 | Other Drizzle and Prisma setups                  | only with `transaction: true`     | Not tested                                               |
@@ -89,8 +89,8 @@ No table, column or index changes, so there is nothing to migrate.
 - NUL characters are removed from messages, because PostgreSQL cannot store them.
 - `generateId: "serial"` is refused on SQLite with Better Auth's built-in adapter. SQLite gives the id of a
   deleted user or organization to the next one, who would then see the old tickets.
-- With `generateId: "uuid"` or `"serial"`, an id of another format is answered with `VALIDATION_ERROR` (HTTP 400)
-  where the database refuses to look for it, and with "not found" elsewhere. If you generate ids in the database
-  (`generateId: false`) or in a function, PostgreSQL's error for a malformed id is still an HTTP 500.
+- Where ids are UUIDs or numbers, a malformed one is answered with `VALIDATION_ERROR` (HTTP 400) if the database
+  refuses to look for it, and with "not found" otherwise. This is tested with `pg` and `mysql2`. Through Drizzle and
+  Prisma, only random ids are tested.
 - An outbox row that was damaged by other means, so that its JSON cannot be read, stops the sweep with an error
   until you fix or delete it.

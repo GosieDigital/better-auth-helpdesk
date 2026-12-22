@@ -334,6 +334,7 @@ export function createHelpdeskService(deps: ServiceDeps) {
       },
     ): Promise<Ticket> {
       requireAgent(access.actor, "ticket:update");
+      requireAgent(access.actor, "ticket:read"); // It returns the ticket.
       const ticket = await loadTicket(access, input.ticketId, "ticket:update");
       const { subject, status, priority } = input;
       return changeTicket(access, ticket, { subject, status, priority }, input.expectedVersion);
@@ -349,6 +350,7 @@ export function createHelpdeskService(deps: ServiceDeps) {
       },
     ): Promise<Ticket> {
       requireAgent(access.actor, "ticket:assign");
+      requireAgent(access.actor, "ticket:read");
       const ticket = await loadTicket(access, input.ticketId, "ticket:assign");
       const { assigneeId, teamId } = input;
       return changeTicket(access, ticket, { assigneeId, teamId }, input.expectedVersion);
@@ -403,6 +405,7 @@ export function createHelpdeskService(deps: ServiceDeps) {
         input.conversationId,
         visibility === "internal" ? "message:create-internal" : "message:create",
       );
+      if (actor.type === "agent") assertPermission(actor, "ticket:read");
       const dedupeKey = await toDedupeKey(`message:${conversation.id}`, access, idempotencyKey);
 
       return idempotent(
