@@ -17,16 +17,16 @@ fi
 
 bunx changeset status --since="$base"
 
+# Everything in package.json except what only contributors use, so that a new field counts.
 public_fields() {
   git show "$1:package.json" | bun -e '
-    const p = await Bun.stdin.json();
-    const { dependencies, peerDependencies, peerDependenciesMeta, optionalDependencies, exports, engines } = p;
-    console.log(JSON.stringify({ dependencies, peerDependencies, peerDependenciesMeta, optionalDependencies, exports, engines }));'
+    const { version, scripts, devDependencies, packageManager, ...published } = await Bun.stdin.json();
+    console.log(JSON.stringify(published));'
 }
 before=$(public_fields "$base")
 after=$(public_fields HEAD)
 added=$(git diff --name-only --diff-filter=A "$base" HEAD -- '.changeset/*.md')
 if [ "$before" != "$after" ] && [ -z "$added" ]; then
-  echo "::error::package.json changes dependencies, exports or engines. Add a changeset: bun run changeset"
+  echo "::error::package.json changes in a way that users notice. Add a changeset: bun run changeset"
   exit 1
 fi
