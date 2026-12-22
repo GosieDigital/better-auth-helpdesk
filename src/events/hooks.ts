@@ -45,9 +45,16 @@ export interface HelpdeskBeforeHooks {
   beforeContactMerge?: (
     context: BeforeContext & { source: Contact; target: Contact },
   ) => Awaitable<void>;
-  /** The place to refuse a deletion, for example because of a legal hold. */
+  /**
+   * The place to refuse a deletion, for example because of a legal hold. Those that were merged
+   * into the contact are deleted with it.
+   */
   beforeContactDelete?: (
-    context: BeforeContext & { contact: Contact; mode: ContactDeletionMode },
+    context: BeforeContext & {
+      contact: Contact;
+      mergedContacts: readonly Contact[];
+      mode: ContactDeletionMode;
+    },
   ) => Awaitable<void>;
 }
 

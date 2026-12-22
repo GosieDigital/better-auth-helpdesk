@@ -58,7 +58,7 @@ export function createDispatcher(deps: DispatcherDeps) {
       await repository.outbox.fail(record, {
         status: dead ? "dead" : "pending",
         availableAt: new Date(Date.now() + backoffMs(attempts)),
-        error: error instanceof Error ? error.message : String(error),
+        error: kindOf(error),
       });
       return dead ? "dead" : "retrying";
     }
@@ -142,3 +142,9 @@ export function createDispatcher(deps: DispatcherDeps) {
 
 /** 10s, 20s, 40s ... capped at one hour. */
 const backoffMs = (attempts: number) => Math.min(5000 * 2 ** attempts, 3_600_000);
+
+/** Not the message: it may name a person, and would outlive their deletion. The log has it. */
+function kindOf(error: unknown): string {
+  const { name, code } = Object(error);
+  return [name ?? typeof error, code].filter(Boolean).join(" ");
+}

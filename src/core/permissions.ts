@@ -1,3 +1,7 @@
+/**
+ * Every permission. New versions add to it, so do not make a role by leaving something out: it
+ * would get the new ones too. Since 0.0.3 these include merging, deleting and exporting contacts.
+ */
 export const HELPDESK_PERMISSIONS = [
   /** Every ticket of the scope. The next three each grant a part of them. */
   "ticket:read",

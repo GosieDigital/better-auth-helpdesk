@@ -322,8 +322,8 @@ export function repositoryContract(
       const guard = { version: contact.version };
       expect(await repo.contacts.update(B, contact.id, patch, guard)).toBeNull();
       expect(await repo.contacts.lock(B, contact.id)).toBeNull();
-      expect(await repo.contacts.anonymize(B, contact.id, new Date())).toBe(false);
-      expect(await repo.contacts.erase(B, contact.id)).toBe(false);
+      expect(await repo.contacts.anonymize(B, contact.id, new Date())).toBeNull();
+      expect(await repo.contacts.erase(B, contact.id)).toBeNull();
       expect(await repo.contacts.findById(A, contact.id)).toEqual(contact);
       const updated = { ...contact, ...patch, version: contact.version + 1 };
       expect(await repo.contacts.update(A, contact.id, patch, guard)).toEqual(updated);
@@ -472,8 +472,8 @@ export function repositoryContract(
         await repo.contacts.markMerged(scope, a.id, b.id, now);
         expect(await repo.contacts.lock(scope, a.id)).toBeNull();
         expect(await repo.contacts.update(scope, a.id, { name: "x" }, { version: 0 })).toBeNull();
-        expect(await repo.contacts.anonymize(scope, a.id, now)).toBe(false);
-        expect(await repo.contacts.erase(scope, a.id)).toBe(false);
+        expect(await repo.contacts.anonymize(scope, a.id, now)).toBeNull();
+        expect(await repo.contacts.erase(scope, a.id)).toBeNull();
         await repo.contacts.markMerged(scope, b.id, c.id, now);
 
         const merged = await repo.contacts.list(scope, { limit: 50, mergedIntoId: c.id });
@@ -507,8 +507,8 @@ export function repositoryContract(
         const [old, contact] = [await contactIn(A), await contactIn(A)];
         const ticket = await ticketIn(A, LONG_AGO, contact.id);
         await repo.contacts.markMerged(A, old.id, contact.id, new Date());
-        expect(await repo.contacts.anonymize(A, contact.id, new Date())).toBe(true);
-        expect(await repo.contacts.anonymize(A, contact.id, new Date())).toBe(false);
+        expect(await repo.contacts.anonymize(A, contact.id, new Date())).toBe(1);
+        expect(await repo.contacts.anonymize(A, contact.id, new Date())).toBeNull();
         for (const id of [old.id, contact.id]) {
           const found = await repo.contacts.findById(A, id);
           expect(found).toMatchObject({ email: "", name: null, userId: null });
@@ -532,11 +532,15 @@ export function repositoryContract(
           await tokenFor(scope, moved),
           await tokenFor(scope, { ...moved, contactId: contact.id }),
         ];
+        // 0.0.2 does not know merged contacts and files for them, for example after a rollback.
+        const stray = await ticketIn(scope, LONG_AGO, old.id);
+        const late = await messageBy(scope, stray);
+        tokens.push(await tokenFor(scope, stray));
         const kept = await ticketIn(scope);
         const theirs = await messageBy(scope, kept);
         const theirToken = await tokenFor(scope, kept);
 
-        expect(await repo.transaction((tx) => tx.contacts.erase(scope, contact.id))).toBe(true);
+        expect(await repo.transaction((tx) => tx.contacts.erase(scope, contact.id))).toBe(1);
         expect(await repo.contacts.findById(scope, contact.id)).toBeNull();
         expect(await repo.contacts.findById(scope, old.id)).toBeNull();
         expect(await repo.tickets.findById(scope, moved.id)).toBeNull();
@@ -544,6 +548,8 @@ export function repositoryContract(
         const inThread = (conversationId: string) =>
           repo.messages.list(scope, { conversationId, limit: 5, order: "asc" });
         expect((await inThread(message.conversationId)).items).toEqual([]);
+        expect(await repo.tickets.findById(scope, stray.id)).toBeNull();
+        expect((await inThread(late.message.conversationId)).items).toEqual([]);
         for (const token of tokens) expect(await repo.accessTokens.findByHash(token)).toBeNull();
 
         expect(await repo.tickets.findById(scope, kept.id)).toEqual(kept);

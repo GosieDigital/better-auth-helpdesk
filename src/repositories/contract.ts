@@ -121,15 +121,16 @@ export interface HelpdeskRepository {
     markMerged(scope: HelpdeskScope, id: string, targetId: string, now: Date): Promise<void>;
     /**
      * Removes name, address, user and `identityKey` from the contact and from those merged into
-     * it. Returns false under the conditions of `lock`.
+     * it. Returns how many had been merged into it, or null under the conditions of `lock`.
      */
-    anonymize(scope: HelpdeskScope, id: string, now: Date): Promise<boolean>;
+    anonymize(scope: HelpdeskScope, id: string, now: Date): Promise<number | null>;
     /**
-     * Permanently deletes the contact, those merged into it, and their tickets with everything
-     * in them. Returns false if it does not exist or is merged. Do not rely on cascading foreign
+     * Permanently deletes the contact, those merged into it, and the tickets of all of them with
+     * everything in them. Returns how many had been merged into it, or null if it does not exist or is
+     * merged itself. Do not rely on cascading foreign
      * keys, and lock the tickets before you look for their messages: some may be on their way.
      */
-    erase(scope: HelpdeskScope, id: string): Promise<boolean>;
+    erase(scope: HelpdeskScope, id: string): Promise<number | null>;
     findByIdentityKey(scope: HelpdeskScope, identityKey: string): Promise<Contact | null>;
     /**
      * Newest first, without merged and anonymized contacts. With `mergedIntoId`, only those that

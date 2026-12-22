@@ -148,15 +148,22 @@ export function createHelpdeskService(deps: ServiceDeps) {
     scope: HelpdeskScope,
     ticket: Ticket,
     dedupeKey: string,
-    withToken: boolean | undefined,
+    { issueAccessToken, sender }: Pick<CreateTicketInput, "issueAccessToken" | "sender">,
   ): Promise<CreatedTicket> {
     const conversation = await firstConversation(scope, dedupeKey);
     if (!conversation) throw new HelpdeskError("IDEMPOTENCY_CONFLICT");
     return {
       ticket,
       conversation,
-      accessToken: withToken
-        ? await repository.transaction((tx) => issueToken(tx, scope, ticket, new Date()))
+      accessToken: issueAccessToken
+        ? await repository.transaction(async (tx) => {
+            if (sender === undefined) return issueToken(tx, scope, ticket, new Date());
+            // The ticket may belong to somebody else by now, or to a new address, and the token
+            // would go to the old one. Locked, so that it stays true until we commit.
+            const contact = await tx.contacts.lock(scope, ticket.contactId);
+            const stillTheirs = contact?.email === sender && contact.userId === null;
+            return stillTheirs ? storeToken(tx, scope, ticket, new Date()) : null;
+          })
         : null,
     };
   }
@@ -287,7 +294,7 @@ export function createHelpdeskService(deps: ServiceDeps) {
             if (!ticket) continue;
             // It may have been given to somebody else since.
             if (!canSeeTicket(actor, ticket)) throw new HelpdeskError("TICKET_NOT_FOUND");
-            return replayTicket(scope, ticket, key, input.issueAccessToken);
+            return replayTicket(scope, ticket, key, input);
           }
           return null;
         },
@@ -592,16 +599,13 @@ export function createHelpdeskService(deps: ServiceDeps) {
      */
     async findDelivered(
       scope: HelpdeskScope,
-      { sender, idempotencyKey, issueAccessToken }: Omit<CreateTicketInput, "contactId">,
+      input: Omit<CreateTicketInput, "contactId">,
     ): Promise<CreatedTicket | null> {
+      const { sender, idempotencyKey } = input;
       if (sender === undefined || idempotencyKey === undefined) return null;
       const key = await toSenderKey(scope, sender, idempotencyKey);
       const ticket = await repository.tickets.findByDedupeKey(scope, key);
-      if (!ticket) return null;
-      // Nobody gets a token for an anonymized contact. An error would only be sent again.
-      const contact =
-        issueAccessToken && (await repository.contacts.findById(scope, ticket.contactId));
-      return replayTicket(scope, ticket, key, contact ? !contact.deletedAt : false);
+      return ticket && replayTicket(scope, ticket, key, input);
     },
 
     async issueAccessToken(scope: HelpdeskScope, ticketId: string): Promise<string> {

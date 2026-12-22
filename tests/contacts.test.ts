@@ -272,6 +272,45 @@ describe("contacts", () => {
       expect(await messages(source.conversationId)).toHaveLength(1);
     });
 
+    test("a mail that arrives again gives the old address no new token", async () => {
+      const mail = () => ({
+        email: `${crypto.randomUUID()}@example.com`,
+        subject: "S",
+        body: "B",
+        idempotencyKey: "<token@example.com>",
+        issueAccessToken: true,
+      });
+      const deliver = (body: ReturnType<typeof mail>) => auth.api.ingestHelpdeskTicket({ body });
+      const user = await signUp(auth);
+      const { json } = await http(auth, "POST", "/helpdesk/customer/ticket/create", {
+        headers: user.headers,
+        body: { subject: "S", body: "B" },
+      });
+      const account = await auth.api.getHelpdeskTicket({
+        query: { ticketId: json.ticket.id },
+        headers: boss.headers,
+      });
+      const target = await visitor();
+      const changes: ((contactId: string) => Promise<unknown>)[] = [
+        (contactId) => update({ contactId, email: `${crypto.randomUUID()}@example.com` }),
+        (contactId) => merge(contactId, target.ticket.contactId),
+        (contactId) => merge(contactId, account.contactId),
+      ];
+      for (const change of changes) {
+        const body = mail();
+        const { ticket } = await deliver(body);
+        expect((await deliver(body)).accessToken).toBeString();
+        await change(ticket.contactId);
+        const again = await deliver(body);
+        expect([again.ticket.id, again.accessToken]).toEqual([ticket.id, null]);
+      }
+      // The same address, but whoever has the account is not whoever reads the mail.
+      const body = { ...mail(), email: user.email };
+      const { ticket } = await deliver(body);
+      await merge(ticket.contactId, account.contactId);
+      expect((await deliver(body)).accessToken).toBeNull();
+    });
+
     test("a mail that is being filed during the merge gets a contact of its own", async () => {
       let meanwhile = async () => {};
       await start({
@@ -379,6 +418,41 @@ describe("contacts", () => {
   });
 
   describe("delete", () => {
+    test("does not take a contact with it that the hook was not asked about", async () => {
+      const asked: string[][] = [];
+      let meanwhile = async () => {};
+      await start({
+        hooks: {
+          beforeContactDelete: async ({ mergedContacts }) => {
+            asked.push(mergedContacts.map(({ id }) => id));
+            await meanwhile();
+          },
+        },
+      });
+      for (const mode of ["anonymize", "erase"] as const) {
+        const [held, free] = [await visitor(), await visitor()];
+        meanwhile = async () => void (await merge(held.ticket.contactId, free.ticket.contactId));
+        expect(await codeOf(remove(free.ticket.contactId, mode))).toBe("CONTACT_CONFLICT");
+        expect((await get(held.ticket.contactId)).email).toBe(held.email);
+        expect(await messages(held.conversationId)).toHaveLength(1);
+        meanwhile = async () => {};
+        await remove(free.ticket.contactId, mode);
+        expect(asked.splice(0)).toEqual([[], [held.ticket.contactId]]);
+      }
+    });
+
+    test("the error of a hook leaves no address behind", async () => {
+      const error = Object.assign(new Error("550 <gone@example.com> rejected"), {
+        code: "EENVELOPE",
+      });
+      await start({ hooks: { afterContactDelete: () => Promise.reject(error) } });
+      const { ticket } = await visitor("gone@example.com");
+      await remove(ticket.contactId, "erase");
+      const { adapter } = await auth.$context;
+      const events = await adapter.findMany<{ lastError: string }>({ model: "helpdeskOutbox" });
+      expect(events.map(({ lastError }) => lastError)).toEqual(["Error EENVELOPE"]);
+    });
+
     test("has no default", async () => {
       const { ticket } = await visitor();
       const response = await http(auth, "POST", "/helpdesk/contact/delete", {

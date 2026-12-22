@@ -50,6 +50,9 @@ export function createContactOperations(
     if (!repository.capabilities.transactions) throw new HelpdeskError("TRANSACTIONS_REQUIRED");
   }
 
+  const mergedInto = (scope: HelpdeskScope, contactId: string) =>
+    readAll((page) => repository.contacts.list(scope, { ...page, mergedIntoId: contactId }));
+
   /** The only way tickets change hands. The caller has decided that these two belong together. */
   async function merge(access: HelpdeskAccess, source: Contact, target: Contact): Promise<Contact> {
     const { scope, actor } = access;
@@ -201,11 +204,13 @@ export function createContactOperations(
       if (contact.mergedIntoId || (contact.deletedAt && mode !== "erase")) {
         throw new HelpdeskError("CONTACT_NOT_FOUND");
       }
+      const merged = await mergedInto(scope, contact.id);
       await runBefore(() =>
         hooks.beforeContactDelete?.({
           scope,
           actor,
           contact: Object.freeze({ ...contact }),
+          mergedContacts: Object.freeze(merged),
           mode,
         }),
       );
@@ -215,7 +220,9 @@ export function createContactOperations(
           mode === "erase"
             ? await tx.contacts.erase(scope, contact.id)
             : await tx.contacts.anonymize(scope, contact.id, now);
-        if (!deleted) throw new HelpdeskError("CONTACT_NOT_FOUND");
+        if (deleted === null) throw new HelpdeskError("CONTACT_NOT_FOUND");
+        // Merges only ever add. Nobody has been asked about one that came in meanwhile.
+        if (deleted !== merged.length) throw new HelpdeskError("CONTACT_CONFLICT");
         if (mode === "anonymize") await tx.accessTokens.deleteByContact(scope, contact.id);
         emit({ type: "contact.deleted", data: { contactId: contact.id, mode } });
       });
@@ -233,9 +240,7 @@ export function createContactOperations(
       if (contact.mergedIntoId) throw new HelpdeskError("CONTACT_NOT_FOUND");
       const contactId = contact.id;
 
-      const merged = await readAll((page) =>
-        repository.contacts.list(scope, { ...page, mergedIntoId: contactId }),
-      );
+      const merged = await mergedInto(scope, contactId);
       const { items, nextCursor } = await repository.tickets.list(scope, {
         contactId,
         limit: input.limit,
