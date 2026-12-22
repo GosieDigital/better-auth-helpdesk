@@ -3,6 +3,7 @@
 ## Setup
 
 You need [Bun](https://bun.sh) 1.5 or later. For the packaging test also Node.js 22 and pnpm.
+`bun install` also sets up the Git hooks.
 
 ```bash
 bun install
@@ -32,6 +33,44 @@ bun run check
 Write the test first, and check that it fails for the right reason. A security rule needs a test that fails when
 the rule is removed. A new runtime dependency or a change to a public contract needs an ADR in `docs/DECISIONS/`.
 
+## Commits
+
+Messages follow [Conventional Commits](https://www.conventionalcommits.org): `type(optional scope): what changes`, with
+one of `feat`, `fix`, `docs`, `refactor`, `test`, `chore`, `perf`, `ci`, `build`, `style` or `revert`. For example:
+
+```
+fix: keep the ticket open when a reply races an update
+```
+
+If a pull request is squashed, its title becomes the message and has to follow the same rule.
+
+| Git hook     | What it does                                                                          | Rules                |
+| ------------ | ------------------------------------------------------------------------------------- | -------------------- |
+| `pre-commit` | Formats and lints the staged files, and nothing else                                  | `.lintstagedrc.json` |
+| `commit-msg` | Checks the message                                                                    | `.commitlintrc.json` |
+| `pre-push`   | Types and tests. `PRE_PUSH=full` runs all of `check` instead; `PRE_PUSH=off` skips it | `.husky/pre-push`    |
+
+`HUSKY=0` turns all of them off, for example in containers and scripts; CI sets it. CI repeats every check, so skipping
+a hook only delays the answer. A Git client that does not find `bun` needs its folder on `PATH`: put
+`export PATH="$HOME/.bun/bin:$PATH"` into `~/.config/husky/init.sh`.
+
+## Changesets
+
+A pull request that changes `src/` needs a changeset: what users will read in the changelog, and how big the change is.
+
+```bash
+bun run changeset
+```
+
+Commit the file it creates. A change that users will not notice gets an empty one:
+
+```bash
+bun run changeset --empty
+```
+
+Versions and `CHANGELOG.md` are generated from these files. Do not edit either by hand. The one exception is 0.0.1
+itself, which [has no changeset](docs/RELEASING.md#the-first-release-001).
+
 ## Working with Claude Code
 
 `CLAUDE.md`, the skills and the agent roles in `.claude/` are set up for this repository. `.claude/settings.json`
@@ -41,6 +80,4 @@ out of development machines.
 
 ## Releasing
 
-1. Run `check`, `test:compat`, `test:package` and `test:postgres`.
-2. Update `CHANGELOG.md`, the version in `package.json`, and the versions in `docs/COMPATIBILITY.md`.
-3. A maintainer publishes. Nothing in this repository publishes automatically.
+Described in [docs/RELEASING.md](docs/RELEASING.md). Nothing in this repository publishes by itself.

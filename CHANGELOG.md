@@ -1,9 +1,9 @@
 # Changelog
 
 This project follows [Semantic Versioning](https://semver.org). Before 1.0, a minor version may contain breaking
-changes.
+changes. New entries are generated from [changesets](docs/RELEASING.md); do not write them here.
 
-## 0.0.1 (unreleased)
+## 0.0.1
 
 First version.
 

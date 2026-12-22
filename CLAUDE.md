@@ -24,9 +24,11 @@ Load the `gosiedigital-helpdesk-development` skill before changing `src/` or `te
 
 - Relative imports end in `.js`; NodeNext consumers of the type files need that.
 - `tests/package/` is compiled against the packed tarball, not against `src/`.
+- Changes to `src/` need a changeset: `bun run changeset`. Never edit the version or `CHANGELOG.md`.
+- Commit messages are Conventional Commits; the Git hooks and CI check them.
 - Never publish, force-push or merge without being asked to.
 
 ## Where things are documented
 
 `docs/SPECIFICATION.md` scope and acceptance criteria · `ARCHITECTURE.md` · `DOMAIN-MODEL.md` glossary ·
-`DATABASE-DESIGN.md` · `SECURITY.md` · `COMPATIBILITY.md` · `ROADMAP.md` · `DECISIONS/` ADRs
+`DATABASE-DESIGN.md` · `SECURITY.md` · `COMPATIBILITY.md` · `ROADMAP.md` · `RELEASING.md` · `DECISIONS/` ADRs
