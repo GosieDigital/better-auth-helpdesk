@@ -135,6 +135,22 @@ export function createHelpdeskService(deps: ServiceDeps) {
     return { conversation, ticket };
   }
 
+  /**
+   * The conversation of a completely stored ticket. A part can only be missing when the
+   * adapter has no transactions: the first request is still writing, or it died.
+   */
+  async function firstConversation(
+    scope: HelpdeskScope,
+    messageKey: string,
+  ): Promise<Conversation | null> {
+    for (let tries = 1; ; tries++) {
+      const message = await repository.messages.findByDedupeKey(scope, messageKey);
+      if (message) return repository.conversations.findById(scope, message.conversationId);
+      if (tries === 5) return null;
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+  }
+
   async function issueToken(
     store: HelpdeskRepository,
     scope: HelpdeskScope,
@@ -232,15 +248,11 @@ export function createHelpdeskService(deps: ServiceDeps) {
         async () => {
           const ticket = await repository.tickets.findByDedupeKey(scope, dedupeKey);
           if (!ticket) return null;
-          const { items } = await repository.conversations.listByTicket(scope, ticket.id, {
-            limit: 1,
-          });
-          const message = await repository.messages.findByDedupeKey(scope, dedupeKey);
-          // Only possible when the adapter has no transactions and the first request died.
-          if (!items[0] || !message) throw new HelpdeskError("IDEMPOTENCY_CONFLICT");
+          const conversation = await firstConversation(scope, dedupeKey);
+          if (!conversation) throw new HelpdeskError("IDEMPOTENCY_CONFLICT");
           return {
             ticket,
-            conversation: items[0],
+            conversation,
             accessToken: input.issueAccessToken
               ? await issueToken(repository, scope, ticket, new Date())
               : null,

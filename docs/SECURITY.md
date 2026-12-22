@@ -33,7 +33,7 @@ public issue.
 - Customer responses are built from allow-lists. Internal notes, assignee, priority and agents' ids are not
   in them, nor is `updatedAt`, which would show when a note was written.
 - Sessions are checked against the database, not the cookie cache, so a revoked session stops working at once.
-- No response may be cached (`Cache-Control: no-store`).
+- Responses with data are marked `Cache-Control: no-store`.
 
 ## Your responsibilities
 

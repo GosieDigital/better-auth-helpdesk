@@ -207,6 +207,15 @@ export function repositoryContract(
       expect((await repo.contacts.findOrCreate(B, input)).created).toBe(true);
     });
 
+    test("a contact is only updated within its scope", async () => {
+      const contact = await contactIn(A);
+      const patch = { email: "new@example.com", emailVerified: true, name: "New" };
+      expect(await repo.contacts.update(B, contact.id, patch)).toBeNull();
+      expect(await repo.contacts.findById(A, contact.id)).toEqual(contact);
+      expect(await repo.contacts.update(A, contact.id, patch)).toEqual({ ...contact, ...patch });
+      expect(await repo.contacts.findById(A, contact.id)).toEqual({ ...contact, ...patch });
+    });
+
     test("a failed transaction leaves nothing behind", async () => {
       expect(repo.capabilities.transactions).toBe(true);
       const scope: HelpdeskScope = { type: "organization", id: "rollback" };

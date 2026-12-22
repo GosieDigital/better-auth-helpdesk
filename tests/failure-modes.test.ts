@@ -70,6 +70,47 @@ describe("found in the 0.0.1 correctness review", () => {
     expect(seen).toBeUndefined();
   });
 
+  test("another Better Auth instance may call from its after hook", async () => {
+    const support = await createAuth({});
+    let failure: unknown;
+    const shop = await createAuth(
+      {},
+      {
+        databaseHooks: {
+          user: {
+            create: {
+              after: async () => {
+                await support.api.ingestHelpdeskTicket({ body: mail }).catch((error) => {
+                  failure = error;
+                });
+              },
+            },
+          },
+        },
+      },
+    );
+    await signUp(shop);
+    expect(failure).toBeUndefined();
+  });
+
+  test("without transactions, a duplicate waits for the first request to finish", async () => {
+    const { auth } = await tampered((repository) => {
+      const messages: HelpdeskRepository["messages"] = {
+        ...repository.messages,
+        async create(scope, input) {
+          await Bun.sleep(100);
+          return repository.messages.create(scope, input);
+        },
+      };
+      return withoutTransactions({ ...repository, messages });
+    });
+    const ingest = () => auth.api.ingestHelpdeskTicket({ body: mail });
+    const first = ingest();
+    await Bun.sleep(30);
+    const [one, two] = await Promise.all([first, ingest()]);
+    expect(two.ticket.id).toBe(one.ticket.id);
+  });
+
   test("a reply that races with a status change reopens the ticket and says so", async () => {
     const changes: string[] = [];
     let race = async () => {};

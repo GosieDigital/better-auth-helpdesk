@@ -6,7 +6,7 @@
 
 |                     | ESM      | Minified | Gzip     | Budget   |
 | ------------------- | -------- | -------- | -------- | -------- |
-| `index.js` (server) | 63.0 KiB | 36.4 KiB | 10.8 KiB | 11.2 KiB |
+| `index.js` (server) | 63.3 KiB | 36.6 KiB | 10.9 KiB | 11.2 KiB |
 | `client.js`         | 1.1 KiB  | 0.8 KiB  | 0.3 KiB  | 0.7 KiB  |
 
 Type declarations: 119.5 KiB. No CommonJS output ([why](DECISIONS/0006-dependencies-and-esm.md)).
@@ -32,12 +32,12 @@ one machine, not promises. Your database's network latency will dominate all of 
 | scope key                            | 0.05 µs |
 | permission check, one role           | 0.06 µs |
 | permission check, two roles          | 0.29 µs |
-| find ticket: bare adapter            | 39 µs   |
+| find ticket: bare adapter            | 38 µs   |
 | find ticket: repository              | 38 µs   |
-| getSession (reference)               | 252 µs  |
-| get ticket: whole endpoint           | 505 µs  |
-| update ticket: no hooks              | 1621 µs |
-| update ticket: before and after hook | 1465 µs |
+| getSession (reference)               | 353 µs  |
+| get ticket: whole endpoint           | 548 µs  |
+| update ticket: no hooks              | 1573 µs |
+| update ticket: before and after hook | 1270 µs |
 
 What the numbers say:
 

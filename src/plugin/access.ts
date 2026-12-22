@@ -99,7 +99,7 @@ export async function submitterAccess(
   };
 }
 
-/** The user's contact, brought up to date: mail must not go to an address they gave up. */
+/** The user's contact, brought up to date with their account each time they file a ticket. */
 async function userContact(
   { repository }: HelpdeskRuntime,
   scope: HelpdeskScope,
@@ -108,7 +108,8 @@ async function userContact(
   const current = {
     email: normalizeEmail(user.email),
     emailVerified: user.emailVerified,
-    name: user.name || null,
+    // Better Auth allows line breaks here; a contact's name must be safe in a mail header.
+    name: user.name?.replace(/\p{Cc}+/gu, " ").trim() || null,
   };
   const { contact } = await repository.contacts.findOrCreate(scope, {
     ...current,

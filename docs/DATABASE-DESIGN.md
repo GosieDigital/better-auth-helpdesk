@@ -39,7 +39,8 @@ not at all.
 **Without**, a crash between two writes can leave:
 
 - a ticket without its conversation or first message. With an idempotency key, the request and its retries
-  answer `IDEMPOTENCY_CONFLICT` instead of pretending it worked. File it again under a new key.
+  answer `IDEMPOTENCY_CONFLICT` instead of pretending it worked. Retry with the same key first,
+  because the original request may still be running; use a new key only if the conflict stays.
 - a stored change whose event was never recorded, so its after hook never runs. A retry with the same
   idempotency key returns the stored result and does not make up for the event.
 

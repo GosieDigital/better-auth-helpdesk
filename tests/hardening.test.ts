@@ -33,6 +33,24 @@ describe("found in the 0.0.1 security review", () => {
     expect(await view()).toBe(before);
   });
 
+  test("an internal note does not reorder the customer's list", async () => {
+    const auth = await createAuth(everyoneIsAgent);
+    const { headers } = await signUp(auth);
+    const file = async (subject: string) => {
+      await Bun.sleep(5);
+      return auth.api.createHelpdeskCustomerTicket({ body: { subject, body: "B" }, headers });
+    };
+    const older = await file("older");
+    await file("newer");
+    await Bun.sleep(5);
+    await auth.api.sendHelpdeskMessage({
+      body: { conversationId: older.conversation.id, body: "note", visibility: "internal" },
+      headers,
+    });
+    const { items } = await auth.api.listHelpdeskCustomerTickets({ query: {}, headers });
+    expect(items.map((ticket) => ticket.subject)).toEqual(["newer", "older"]);
+  });
+
   test("a customer cannot tell an existing organization from a missing one", async () => {
     const auth = await createAuth({ tenancy: "organization" });
     const org = await createOrganization(auth, "acme");
@@ -138,5 +156,15 @@ describe("found in the 0.0.1 security review", () => {
     expect((await post({})).status).toBe(200);
     expect((await post({ subject: "s\r\nBcc: evil@example.com" })).status).toBe(400);
     expect((await post({ name: "n\nx" })).status).toBe(400);
+
+    // Better Auth accepts them in a user's name.
+    const { id, headers } = await signUp(auth);
+    (auth.options.database as unknown as Database).run("UPDATE user SET name = ? WHERE id = ?", [
+      "Eve\r\nBcc: x@example.com",
+      id,
+    ]);
+    await auth.api.createHelpdeskCustomerTicket({ body: { subject: "S", body: "B" }, headers });
+    const { items } = await auth.api.listHelpdeskContacts({ query: {}, headers });
+    expect(items.map((contact) => contact.name)).toContain("Eve Bcc: x@example.com");
   });
 });

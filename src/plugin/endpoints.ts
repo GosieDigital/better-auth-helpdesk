@@ -591,7 +591,12 @@ async function respond<T>(
 ): Promise<T> {
   // Our own transaction could not join the host's: SQLite would wait for itself forever, and
   // elsewhere the ticket would survive the host's rollback.
-  if ((await getCurrentAdapter(context.adapter)) !== context.adapter) {
+  // A different adapter that can still open transactions belongs to another auth instance.
+  const current = await getCurrentAdapter(context.adapter);
+  if (
+    current !== context.adapter &&
+    typeof current.options?.adapterConfig.transaction !== "function"
+  ) {
     throw new Error(
       "[helpdesk] Called inside a Better Auth transaction. Call it afterwards, for example from an `after` database hook.",
     );

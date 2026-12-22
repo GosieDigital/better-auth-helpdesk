@@ -41,7 +41,7 @@ not unassign their tickets.
 
 **Contact identity** is unique per scope: `user:<id>` for signed-in customers, `email:<sha256 of the address>`
 otherwise. The two are never merged automatically: typing an address does not prove owning it.
-A contact is a snapshot: later changes to the Better Auth user's name or email do not update it.
+A user's contact takes over their current name and email whenever they file a ticket, not in between.
 
 **First message.** A ticket always has one, written by whoever created the ticket.
 

@@ -11,7 +11,7 @@ the UI, or none.
 - **Customers need no account.** A visitor gets a token that opens their ticket and nothing else.
 - **Single or multi-tenant.** One helpdesk for your app, or one per Better Auth organization.
 - **Hooks that do not lose events.** After hooks run from an outbox, with retries.
-- **Small.** About 10.8 KiB gzipped on the server, 0.3 KiB on the client; `zod` is the only dependency.
+- **Small.** About 10.9 KiB gzipped on the server, 0.3 KiB on the client; `zod` is the only dependency.
 
 ## Install
 

@@ -22,7 +22,7 @@ helpdesk({
 
 - They run after authorization and before the transaction. A slow hook holds no lock.
 - They cannot change the input: it has already been validated.
-- `HelpdeskError` and Better Auth's `APIError` reach the caller as thrown. Any other error also stops the
+- `HelpdeskError` and the `APIError` from `better-auth/api` reach the caller as thrown. Any other error also stops the
   operation, is logged, and reaches the caller only as `HOOK_FAILED`.
 - A repeated idempotent request returns the first result without running them again.
 - A ticket's first message runs `beforeTicketCreate`, not `beforeMessageSend`.
@@ -31,7 +31,8 @@ helpdesk({
 
 Better Auth runs some of its `databaseHooks`, such as `user.create.before`, inside its own transaction. The
 helpdesk cannot join that transaction, so its API throws there. Use the matching `after` hook, which runs once
-the transaction has committed.
+the transaction has committed. Requests that such a hook sends through `auth.handler` or over HTTP cannot be
+detected; on SQLite they wait forever.
 
 ## After hooks: react to what happened
 
