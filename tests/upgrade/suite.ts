@@ -157,18 +157,22 @@ export async function verify(connect: Connect, before: Before) {
     body: { subject: "Late", body: "B" },
     headers: customer,
   });
-  expect((await get(String(late.ticket.id))).number).toBeNull();
+  // A new sender too: 0.0.2 must be able to insert a contact without the new columns.
+  const stranger = await previous.api.ingestHelpdeskTicket({
+    body: { email: "stranger@example.com", subject: "New", body: "B" },
+  });
+  const filedByPrevious = [String(late.ticket.id), String(stranger.ticket.id)];
+  for (const id of filedByPrevious) expect((await get(id)).number).toBeNull();
 
   // Numbers: by age, for each scope from 1, and only once.
   const run = () => api.numberHelpdeskTickets({ body: { limit: 3 } });
   const progress = [];
   do progress.push(await run());
   while (!progress.at(-1)?.done);
-  expect(progress.map(({ numbered }) => numbered)).toEqual([3, 3, 3, 0]);
+  expect(progress.map(({ numbered }) => numbered)).toEqual([3, 3, 3, 1]);
   const numbers = [];
-  for (const id of [...before.tickets, String(late.ticket.id)])
-    numbers.push((await get(id)).number);
-  expect(numbers).toEqual([1, 2, 3, 4, 5, 6, 7]);
+  for (const id of [...before.tickets, ...filedByPrevious]) numbers.push((await get(id)).number);
+  expect(numbers).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
   const { organizationId } = before;
   const owner = new Headers({ cookie: before.cookies.owner });
   const inOrganization = [];
@@ -183,7 +187,7 @@ export async function verify(connect: Connect, before: Before) {
     body: { subject: "Next", body: "B" },
     headers: customer,
   });
-  expect(next.ticket.number).toBe(8);
+  expect(next.ticket.number).toBe(9);
 
   // Contacts of 0.0.2 can be changed, merged and deleted.
   const [one, two] = [(await get(first)).contactId, (await get(second)).contactId];
@@ -202,6 +206,6 @@ export async function verify(connect: Connect, before: Before) {
   await api.deleteHelpdeskContact({ body: { contactId: one, mode: "erase" }, headers });
   const left = await dump(auth);
   expect(left.helpdeskTicket).toHaveLength(
-    before.tickets.length + before.inOrganization.length - 3,
+    before.tickets.length + before.inOrganization.length - 2,
   );
 }
