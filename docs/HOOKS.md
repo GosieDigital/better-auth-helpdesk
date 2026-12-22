@@ -1,0 +1,80 @@
+# Hooks and events
+
+These are helpdesk hooks. Better Auth's own `hooks` and `databaseHooks` keep working and are unrelated.
+
+## Before hooks: reject an operation
+
+`beforeTicketCreate`, `beforeTicketUpdate` (also for assignment), `beforeMessageSend`.
+
+```ts
+import { HelpdeskError, helpdesk } from "@gosiedigital/better-auth-helpdesk";
+
+helpdesk({
+  hooks: {
+    async beforeTicketCreate({ scope, actor, input }) {
+      if (await looksLikeSpam(input.body)) {
+        throw new HelpdeskError("OPERATION_REJECTED", "Your message was rejected");
+      }
+    },
+  },
+});
+```
+
+- They run after authorization and before the transaction. A slow hook holds no lock.
+- They cannot change the input: it has already been validated.
+- `HelpdeskError` and Better Auth's `APIError` reach the caller as thrown. Any other error also stops the
+  operation, is logged, and reaches the caller only as `HOOK_FAILED`.
+- A repeated idempotent request returns the first result without running them again.
+- A ticket's first message runs `beforeTicketCreate`, not `beforeMessageSend`.
+
+## After hooks: react to what happened
+
+| Hook | Event | When |
+|---|---|---|
+| `afterTicketCreate` | `ticket.created` | |
+| `afterTicketUpdate` | `ticket.updated` | Subject, status or priority changed. Also when a customer's reply reopens the ticket. |
+| `afterTicketAssigned` | `ticket.assigned` | Agent or team changed. |
+| `afterTicketClosed` | `ticket.closed` | In addition to `ticket.updated`. |
+| `afterConversationCreated` | `conversation.created` | |
+| `afterMessageSend` | `message.sent` | An agent wrote. **Check `visibility`** before you notify a customer. |
+| `afterMessageReceived` | `message.received` | A customer wrote. |
+
+```ts
+hooks: {
+  async afterMessageSend(event, { repository }) {
+    if (event.data.visibility !== "public") return;
+    const ticket = await repository.tickets.findById(event.scope, event.data.ticketId);
+    if (ticket) await notifyCustomer(ticket, { idempotencyKey: event.id });
+  },
+}
+```
+
+Events carry ids. Read the record from `repository`; you get its current state, which may be newer than
+the event.
+
+### Delivery
+
+- **Never before the commit, at least once after it.** The event is stored in the same transaction as the
+  change (see [DATABASE-DESIGN.md](DATABASE-DESIGN.md) for adapters without transactions).
+- A hook that throws does not affect the operation. The event is retried after 10 s, 20 s, 40 s and so on,
+  up to an hour, and is **dead** after 8 attempts.
+- **Deduplicate on `event.id`.** It is the same in every attempt. A repeat also happens if the process dies
+  after your hook ran, or if the hook takes longer than the 60 s lease.
+- **Order is not guaranteed** once something is retried.
+- Events nobody listens to are not stored. Adding a hook later does not replay the past.
+
+### You must run the sweep
+
+The first attempt happens right after the operation. Retries, and events of a crashed process, need someone
+to look for them. Call this about once a minute; several workers at once are fine:
+
+```ts
+await auth.api.sweepHelpdeskOutbox({ body: { limit: 100 } });
+// { delivered: 3, retrying: 1, dead: 0 }
+```
+
+With `outbox: { dispatch: "manual" }` every delivery happens in the sweep, which keeps hook latency out of
+requests on platforms without background tasks.
+
+Agents with `helpdesk:admin` can list dead events (`/helpdesk/event/list-dead`) and retry them
+(`/helpdesk/event/retry`). The error text is in the `lastError` column and your log, not in the response.
