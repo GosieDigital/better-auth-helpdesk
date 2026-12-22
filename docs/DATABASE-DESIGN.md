@@ -2,14 +2,20 @@
 
 ## Tables
 
-Six tables, created by the usual `npx auth@latest migrate` or `generate`: `helpdeskContact`,
-`helpdeskTicket`, `helpdeskConversation`, `helpdeskMessage`, `helpdeskAccessToken`, `helpdeskOutbox`.
+Seven tables, created by the usual `npx auth@latest migrate` or `generate`: `helpdeskContact`,
+`helpdeskTicket`, `helpdeskConversation`, `helpdeskMessage`, `helpdeskAccessToken`, `helpdeskOutbox`,
+`helpdeskCounter`.
 Columns and indexes are in [`src/plugin/schema.ts`](../src/plugin/schema.ts). Rename them with the
 `schema` option.
 
 - Every table has `scopeKey`, and every compound index a tenant query uses starts with it.
 - `dedupeKey` is always filled, with a random value if the caller gave no idempotency key: a unique
   index over NULLs does not behave the same in every database.
+- `helpdeskCounter` has one row per scope with the last ticket number. `numberKey` on the ticket, `<scopeKey>#<number>`,
+  is what makes a number unique. It is NULL only for tickets that were filed before 0.0.3 and not numbered yet.
+- `helpdeskContact.mergedIntoId` and `deletedAt` mark contacts that are kept only as authors.
+- There is no index on `teamId`: on MySQL it is a `TEXT` column since 0.0.1, which cannot be indexed. The list of a team
+  reads the scope's tickets by date until the page is full.
 - Foreign keys cascade from ticket to conversation to message only.
 - **On MySQL, Better Auth's own migration creates no foreign keys.** Nothing here relies on them: what is deleted is
   deleted table by table.
@@ -65,6 +71,9 @@ not at all.
 - a stored change whose event was never recorded, so its after hook never runs. A retry with the same
   idempotency key returns the stored result and does not make up for the event.
 
+Merging, anonymizing and erasing contacts are refused without transactions, with
+`TRANSACTIONS_REQUIRED`: half of any of these would be worse than none.
+
 Guarded updates (version, status, outbox claims) do not depend on transactions. They use the
 adapter's `incrementOne`, which Better Auth specifies as atomic for a single row. The tests check it, because
 not every setup keeps that promise.
@@ -79,11 +88,18 @@ not every setup keeps that promise.
 - Set `requireTransactions: true` in production, so that a changed adapter option stops the start instead of
   weakening the guarantee.
 
-## Moving from 0.0.1 to 0.0.2
+## Locks
 
-No table, column or index changes, so the database needs no migration. Two things outside it may need attention:
-[custom roles without `ticket:read`](PERMISSIONS.md#upgrading-custom-roles-from-001), and clients that keep a
-cursor across the upgrade, which have to load the first page again.
+A write that touches several rows takes them in this order: **contacts by id, tickets, the counter, new rows.** Filing a
+ticket locks its contact and then the counter, so tickets of one scope are stored one after the other. Merging and
+erasing lock the contact first, which is what keeps a ticket from being filed for a contact that is on its way out.
+
+If the database still reports a deadlock, the transaction runs again, up to five times. That is why before hooks run
+outside of it.
+
+Erasing reads ids in portions but deletes everything in one transaction. Requests for that contact wait meanwhile.
+
+Upgrading an existing database: [UPGRADING.md](UPGRADING.md).
 
 ## Limits
 

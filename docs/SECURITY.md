@@ -25,19 +25,58 @@ public issue.
   would not lead to.
 - In single-tenant mode an `organizationId` in the request is ignored.
 
+## Restricted agents
+
+- One function, `canSeeTicket` in `src/core/visibility.ts`, decides who sees a ticket, and with it its conversations,
+  messages and contact. A test goes through every endpoint of the plugin and fails for one it does not know.
+- What is hidden gives the same answer as what does not exist, by id and by number.
+- The assignment that was checked is part of the write's condition in the database. A ticket that is reassigned in
+  between is checked again.
+- A repeated request with an idempotency key shows its first result only to somebody who may still see the ticket.
+- Ids in a restricted agent's own requests can come from links and mails. They get "not found", and nothing is logged.
+- **Ticket numbers are counted.** Whoever files two tickets can estimate how many came in between. A number opens nothing.
+
 ## Customers
 
 - An access token has 256 random bits, is stored as a SHA-256 hash, expires after 30 days by default, and can
   be revoked per ticket. It travels in the `x-helpdesk-token` header. The client plugin sends it to customer
   endpoints only.
 - Whoever has the token has the ticket. Treat links that contain one like passwords.
-- A visitor's address is a claim. It is stored with `emailVerified: false` and never joined to an account.
+- A visitor's address is a claim. It is stored with `emailVerified: false` and never joined to an account by itself.
   Show agents that flag. The name is a claim too: the first one given for an address stays.
 - Customer responses are built from allow-lists. Internal notes, assignee, priority and agents' ids are not
   in them, nor is `updatedAt`, which would show when a note was written.
   With `generateId: "serial"`, a gap between the ids of two messages can still hint at one. Random ids do not.
 - Sessions are checked against the database, not the cookie cache, so a revoked session stops working at once.
 - Responses with data are marked `Cache-Control: no-store`.
+
+## Deleting personal data
+
+| `mode`      | Contact                                                    | Tickets and messages                                          |
+| ----------- | ---------------------------------------------------------- | ------------------------------------------------------------- |
+| `anonymize` | Stays without name, address and user, also those merged in | Stay as they are, **including what people wrote in the text** |
+| `erase`     | Deleted, also those merged in                              | Deleted with everything in them, agents' messages included    |
+
+- Both end the contact's access tokens. Neither can be undone. A later request from the address starts a new contact.
+- **What neither can reach:** backups, your database's and your application's logs, and whatever your hooks, realtime
+  provider and mail server have copied. Use `afterContactDelete` for your own copies.
+- Undelivered events stay in the outbox until they are delivered. They hold ids, no names and no text.
+- Both need real transactions and refuse with `TRANSACTIONS_REQUIRED` otherwise.
+- The user account is Better Auth's. Deleting it does not delete the contact, only the reference. Do both, contact first.
+- An export has what the helpdesk knows about the contact, a page of tickets at a time. Agents' ids are left out. Their
+  messages are not, and neither are other people's names in the text. It is not a snapshot.
+- This is a tool for privacy requests. Whether the result satisfies a law is for you to decide.
+
+**Merging** moves tickets and never rewrites who wrote a message. The contact that was merged stays as a record, and its
+tokens end. A contact that belongs to an account can only be the target: otherwise one account would get the tickets of
+another. Merging cannot be undone.
+
+**Before you merge a visitor into an account, make sure it is the same person.** Whoever can sign in to the account reads
+the tickets from then on. An equal address proves nothing, and neither does `emailVerified`: somebody can register an
+address that is not theirs, wait until its owner clicks the verification mail, and keep their password. That is also why
+customers cannot link their earlier tickets to an account themselves
+([ADR 0009](DECISIONS/0009-contact-lifecycle.md#linking-a-visitors-tickets-to-an-account-deferred)). Ask in the ticket:
+only its customer can answer there.
 
 ## Your responsibilities
 
@@ -50,8 +89,10 @@ public issue.
 - **Hooks and realtime events** include internal notes. Check `visibility`.
 - **Deleting an organization:** call `purgeHelpdeskOrganization`, for example from the organization plugin's
   `afterDeleteOrganization` hook. Its access tokens stop working at once, but the data stays until then.
-- **Deleting a user** keeps their contact's name and address. Erasing single contacts is on the roadmap.
+- **Deleting a user** through Better Auth keeps their contact with its name and address, and removes them as assignee and
+  author. Delete the contact as well if you have to. Rows deleted by other means keep the old id.
 
 ## Not covered
 
-No encryption of message bodies beyond what your database does, and no audit log of who read what.
+No encryption of message bodies beyond what your database does, and no audit log of who read what. Exports, merges and
+deletions produce events with the agent's id; keep them if you need a record.

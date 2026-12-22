@@ -48,14 +48,17 @@ code cannot do it. The gzip budget in `scripts/size.ts` fails the build; raise i
 ## Tests
 
 - Test first (`test-driven-development`). Use a real Better Auth instance from `tests/harness.ts`.
-- A storage behaviour goes in `tests/repository-contract.ts`, which also runs on PostgreSQL.
+- A storage behaviour goes in `tests/repository-contract.ts`, a race in `tests/integration-suite.ts`, teams in
+  `tests/organization-suite.ts`. All three run on every database.
+- Single-tenant tests run without `admin()` and `organization()`. Keep it that way.
 - A security rule needs a test that fails when the rule is deleted. Delete it once and look.
 - Before saying it works: `bun run check`. Before a release also `test:compat`, `test:package`,
   `test:postgres`.
 
 ## Adding things
 
-- **Endpoint:** `/helpdesk/<noun>/<verb>`, GET or POST; add GET paths to `pathMethods` in `client.ts`.
+- **Endpoint:** `/helpdesk/<noun>/<verb>`, GET or POST; add GET paths to `pathMethods` in `client.ts`, and a case to
+  `tests/visibility.test.ts`, which fails until you do.
 - **Permission:** `core/permissions.ts`, then decide which built-in roles get it, then `docs/PERMISSIONS.md`.
 - **Event:** `events/events.ts` and `AFTER_HOOKS`; the compiler finds the rest.
-- **Column:** optional, or existing installations cannot migrate.
+- **Column:** optional or with a `defaultValue`, or existing installations cannot migrate. `test:upgrade` shows it.

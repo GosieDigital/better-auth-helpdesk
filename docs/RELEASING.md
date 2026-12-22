@@ -21,7 +21,7 @@ Do it in this order. The environment is what npm trusts, so it has to be protect
 2. **GitHub, _Environments_:** create `npm`. Add required reviewers, limit it to the branch `main`, and do not allow
    administrators to bypass the rules. With two or more maintainers, also prevent self-review.
 3. **GitHub, _Rules_:** protect `main`: pull requests only, no force pushes, and the CI jobs `check`, `compatibility`,
-   `package`, `postgres`, `mysql`, `orm` and `conventions` required.
+   `package`, `postgres`, `mysql`, `orm`, `upgrade` and `conventions` required.
 4. **GitHub, _Actions → General_:** allow GitHub Actions to create and approve pull requests. `release.yml` needs it.
 5. **npm, trusted publisher:** shortly before the second release, because the entry expires if nothing is published
    through it within two days. In the package settings, or with npm 11.15 or newer:

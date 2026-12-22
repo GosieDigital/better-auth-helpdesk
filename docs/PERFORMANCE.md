@@ -6,10 +6,10 @@
 
 |                     | ESM      | Minified | Gzip     | Budget   |
 | ------------------- | -------- | -------- | -------- | -------- |
-| `index.js` (server) | 64.4 KiB | 37.0 KiB | 11.1 KiB | 11.2 KiB |
+| `index.js` (server) | 95.0 KiB | 53.8 KiB | 15.7 KiB | 16.1 KiB |
 | `client.js`         | 1.1 KiB  | 0.8 KiB  | 0.3 KiB  | 0.7 KiB  |
 
-Type declarations: 120.1 KiB. No CommonJS output ([why](DECISIONS/0006-dependencies-and-esm.md)).
+Type declarations: 164.6 KiB. No CommonJS output ([why](DECISIONS/0006-dependencies-and-esm.md)).
 
 |                                                       | Count                                                  |
 | ----------------------------------------------------- | ------------------------------------------------------ |
@@ -17,8 +17,8 @@ Type declarations: 120.1 KiB. No CommonJS output ([why](DECISIONS/0006-dependenc
 | Transitive runtime dependencies                       | 0 (`zod` has none)                                     |
 | Packages added to an application that has Better Auth | 1, this one: `zod` and `better-call` are already there |
 
-The server budget was raised once, from 11,000 to 11,500 bytes, for the checks added after the security and
-correctness reviews. 0.0.2 stayed within it.
+The server budget was 11,000 bytes for 0.0.1, then 11,500 after its reviews. 0.0.3 raised it to 16,500 for restricted
+agents, ticket numbers and the contact lifecycle: 4.6 KiB more, measured when they were finished.
 
 A build takes about 0.3 seconds.
 
@@ -27,17 +27,20 @@ A build takes about 0.3 seconds.
 `bun run bench`: Bun 1.5.0, Linux x64 cloud VM, in-memory SQLite. These are baselines for comparing changes on
 one machine, not promises. Your database's network latency will dominate all of them.
 
-| Operation                            | Median  |
-| ------------------------------------ | ------- |
-| scope key                            | 0.05 µs |
-| permission check, one role           | 0.06 µs |
-| permission check, two roles          | 0.29 µs |
-| find ticket: bare adapter            | 38 µs   |
-| find ticket: repository              | 38 µs   |
-| getSession (reference)               | 353 µs  |
-| get ticket: whole endpoint           | 548 µs  |
-| update ticket: no hooks              | 1573 µs |
-| update ticket: before and after hook | 1270 µs |
+| Operation                                 | Median  |
+| ----------------------------------------- | ------- |
+| scope key                                 | 0.05 µs |
+| permission check, one role                | 0.07 µs |
+| permission check, two roles               | 0.36 µs |
+| find ticket: bare adapter                 | 46 µs   |
+| find ticket: repository                   | 46 µs   |
+| getSession (reference)                    | 349 µs  |
+| get ticket: whole endpoint                | 567 µs  |
+| list one ticket: full agent               | 627 µs  |
+| list one ticket: restricted agent         | 637 µs  |
+| update ticket: no hooks                   | 1228 µs |
+| update ticket: before and after hook      | 1359 µs |
+| file ticket: with contact lock and number | 1364 µs |
 
 What the numbers say:
 
@@ -45,6 +48,14 @@ What the numbers say:
 - The repository's mapping disappears in the noise of the adapter call it wraps.
 - About half of reading a ticket is Better Auth's own session lookup, here measured as `getSession`. That part
   varied by more than half between runs.
+
+- Restricting an agent to assigned tickets costs nothing measurable. `ticket:read-team` adds two queries to each request,
+  one for the memberships and one for the teams.
+- Filing takes one more lock and one counter update than in 0.0.2. **Tickets of one scope are stored one after the other,**
+  so the time from the counter to the commit limits how many a single helpdesk can take per second. This benchmark cannot
+  show that limit; with the network between you and the database, measure it if you expect hundreds per second.
+- A list of a team's tickets has no index of its own. In a very large scope with few tickets of that team it reads many
+  rows.
 
 No optimization has been made on the basis of these numbers; nothing in them called for one. Choices that
 save database round trips by design: events without a listener are not stored, and events delivered right

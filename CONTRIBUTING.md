@@ -22,6 +22,7 @@ bun run check
 | `bun run test:postgres` | The repository contract holds on PostgreSQL. Needs `TEST_POSTGRES_URL` for a disposable database                  |
 | `bun run test:mysql`    | The same on MySQL. Needs `TEST_MYSQL_URL` for a disposable server, without a database name                        |
 | `bun run test:orm`      | The same through Drizzle and Prisma. Needs both variables                                                         |
+| `bun run test:upgrade`  | Databases that the published 0.0.2 created and filled can be migrated and used. Needs both variables              |
 | `bun run bench`         | Prints baselines for the hot paths                                                                                |
 
 ## Before you change something
