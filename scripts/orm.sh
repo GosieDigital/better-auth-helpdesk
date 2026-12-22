@@ -8,7 +8,28 @@ cd "$(dirname "$0")/.."
 : "${TEST_MYSQL_URL:?Set it to a disposable server, without a database name}"
 root=$PWD
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+suffix=helpdesk_test_$(date +%s)_$$
+databases() { # CREATE or DROP; one database per ORM and server
+  bun -e '
+    const { Client } = require("pg");
+    const mysql = require("mysql2/promise");
+    const [action, suffix] = process.argv.slice(1);
+    const pg = new Client({ connectionString: process.env.TEST_POSTGRES_URL });
+    await pg.connect();
+    const my = await mysql.createConnection(process.env.TEST_MYSQL_URL);
+    for (const orm of ["drizzle", "prisma"]) {
+      const name = `${action} DATABASE ${action === "DROP" ? "IF EXISTS " : ""}${orm}_${suffix}`;
+      await pg.query(action === "DROP" ? `${name} WITH (FORCE)` : name);
+      await my.query(name);
+    }
+    await pg.end();
+    await my.end();' "$1" "$suffix"
+}
+cleanup() {
+  databases DROP || echo "Could not drop the databases *_$suffix"
+  rm -rf "$work"
+}
+trap cleanup EXIT
 
 # The versions a result in docs/COMPATIBILITY.md refers to.
 drizzle=0.45.4 drizzle_kit=0.31.11 prisma=7.10.1
@@ -20,21 +41,7 @@ HUSKY=0 bun add --dev --exact --silent "auth@$better_auth" "drizzle-orm@$drizzle
   "drizzle-kit@$drizzle_kit" "prisma@$prisma" "@prisma/client@$prisma" \
   "@prisma/adapter-pg@$prisma" "@prisma/adapter-mariadb@$prisma"
 
-# One database per ORM and server.
-suffix=helpdesk_test_$(date +%s)
-bun -e '
-  const { Client } = require("pg");
-  const mysql = require("mysql2/promise");
-  const [suffix] = process.argv.slice(1);
-  const pg = new Client({ connectionString: process.env.TEST_POSTGRES_URL });
-  await pg.connect();
-  const my = await mysql.createConnection(process.env.TEST_MYSQL_URL);
-  for (const orm of ["drizzle", "prisma"]) {
-    await pg.query(`CREATE DATABASE ${orm}_${suffix}`);
-    await my.query(`CREATE DATABASE ${orm}_${suffix}`);
-  }
-  await pg.end();
-  await my.end();' "$suffix"
+databases CREATE
 with_database() { bun -p 'const u = new URL(process.argv[1]); u.pathname = process.argv[2]; u.href' "$1" "$2"; }
 export DRIZZLE_PG_URL DRIZZLE_MYSQL_URL PRISMA_PG_URL PRISMA_MYSQL_URL
 DRIZZLE_PG_URL=$(with_database "$TEST_POSTGRES_URL" "drizzle_$suffix")

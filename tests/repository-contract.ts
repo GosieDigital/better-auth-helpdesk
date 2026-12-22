@@ -238,20 +238,21 @@ export function repositoryContract(
         order: "asc",
       });
       expect((await list(nextCursor as string)).items).toHaveLength(1);
-      const [tag, time, id] = JSON.parse(decodeURIComponent(atob(nextCursor as string)));
+      const [tag, id, time] = JSON.parse(decodeURIComponent(atob(nextCursor as string)));
       const forge = (...value: unknown[]) => btoa(encodeURIComponent(JSON.stringify(value)));
       for (const cursor of [
         "%%%",
         forge(),
-        forge("updatedAt:asc", time, id),
-        forge(tag, "x", id),
-        forge(tag, time),
-        forge(tag, time, 5),
-        // What 0.0.1 issued among equal timestamps.
+        forge("updatedAt:asc", id, time),
+        forge(tag, id, "x"),
+        forge(tag, id),
+        forge(tag, 5, time),
+        // What 0.0.1 issued, for one item and for several of one timestamp.
+        forge(tag, time, id),
         forge(tag, time, id, "another"),
         // Beyond what the date types of PostgreSQL and MySQL can hold.
-        forge(tag, 8.64e15, id),
-        forge(tag, -8.64e15, id),
+        forge(tag, id, 8.64e15),
+        forge(tag, id, -8.64e15),
       ]) {
         await expect(list(cursor)).rejects.toMatchObject({ code: "INVALID_CURSOR" });
       }

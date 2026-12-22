@@ -185,10 +185,10 @@ describe("found in the 0.0.2 reliability review", () => {
     const { api } = auth;
     const message = { conversationId: conversation.id, body: "B" };
     for (const call of [
-      api.updateHelpdeskTicket({ body: { ticketId: ticket.id }, headers }),
-      api.assignHelpdeskTicket({ body: { ticketId: ticket.id }, headers }),
-      api.sendHelpdeskMessage({ body: message, headers }),
-      api.sendHelpdeskMessage({ body: { ...message, visibility: "internal" }, headers }),
+      () => api.updateHelpdeskTicket({ body: { ticketId: ticket.id }, headers }),
+      () => api.assignHelpdeskTicket({ body: { ticketId: ticket.id }, headers }),
+      () => api.sendHelpdeskMessage({ body: message, headers }),
+      () => api.sendHelpdeskMessage({ body: { ...message, visibility: "internal" }, headers }),
     ]) {
       expect(await codeOf(call)).toBe("HELPDESK_FORBIDDEN");
     }
@@ -225,16 +225,24 @@ describe("found in the 0.0.2 reliability review", () => {
 
   test("a token of the other tenancy mode is refused", async () => {
     const database = new Database(":memory:");
-    const customers = { allowAnonymous: true };
+    const customers = { allowAnonymous: true, canSubmit: () => true };
     const single = await createAuth({ customers }, { database });
-    const { ticket, accessToken } = await single.api.createHelpdeskCustomerTicket({
-      body: { email: "v@example.com", subject: "S", body: "B" },
-    });
     const multi = await createAuth({ customers, tenancy: "organization" }, { database });
-    const read = multi.api.getHelpdeskCustomerTicket({
-      query: { ticketId: ticket.id },
-      headers: new Headers({ "x-helpdesk-token": accessToken ?? "" }),
-    });
-    expect(await codeOf(read)).toBe("HELPDESK_UNAUTHORIZED");
+    const { id: organizationId } = await createOrganization(multi, "acme");
+    for (const [from, to, scope] of [
+      [single, multi, {}],
+      [multi, single, { organizationId }],
+    ] as const) {
+      const { ticket, accessToken } = await from.api.createHelpdeskCustomerTicket({
+        body: { ...scope, email: "v@example.com", subject: "S", body: "B" },
+      });
+      const read = (auth: typeof single) =>
+        auth.api.getHelpdeskCustomerTicket({
+          query: { ticketId: ticket.id },
+          headers: new Headers({ "x-helpdesk-token": accessToken ?? "" }),
+        });
+      expect((await read(from)).id).toBe(ticket.id);
+      expect(await codeOf(read(to))).toBe("HELPDESK_UNAUTHORIZED");
+    }
   });
 });

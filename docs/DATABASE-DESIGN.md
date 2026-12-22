@@ -24,21 +24,21 @@ warning at startup if there are none, and refuses to start if you set `requireTr
 "Tested" means the whole repository contract plus races between concurrent requests, on the versions given in
 [COMPATIBILITY.md](COMPATIBILITY.md), in every CI run.
 
-| Setup                                            | Transactions                      | Status                                                   |
-| ------------------------------------------------ | --------------------------------- | -------------------------------------------------------- |
-| PostgreSQL, `pg` Pool                            | yes                               | **Tested**, with random, UUID and serial ids             |
-| MySQL, `mysql2` pool                             | yes                               | **Tested**, with random and serial ids                   |
-| SQLite, `bun:sqlite`                             | yes                               | **Tested**                                               |
-| SQLite, `node:sqlite`                            | yes                               | Smoke test only: filing and reading a ticket             |
-| Drizzle on PostgreSQL or MySQL                   | **only with `transaction: true`** | **Tested**, with that option and random ids              |
-| Prisma on PostgreSQL                             | **only with `transaction: true`** | **Tested**, with that option and random ids              |
-| Prisma on MySQL                                  | –                                 | **Not supported**, see below                             |
-| Drizzle on `bun:sqlite` or `better-sqlite3`      | **no, whatever the option says**  | **Not supported**, see below                             |
-| Other Drizzle and Prisma setups                  | only with `transaction: true`     | Not tested                                               |
-| `better-sqlite3`, Kysely `{ db }`, `{ dialect }` | see the adapter's source          | Not tested                                               |
-| MongoDB, Cloudflare D1                           | D1: no                            | Not tested                                               |
-| SQL Server                                       | –                                 | **Not supported.** Long messages do not fit its columns. |
-| Memory adapter                                   | yes                               | Development only: it does not enforce unique indexes     |
+| Setup                                            | Transactions                      | Status                                                                               |
+| ------------------------------------------------ | --------------------------------- | ------------------------------------------------------------------------------------ |
+| PostgreSQL, `pg` Pool                            | yes                               | **Tested**, with random, UUID and serial ids                                         |
+| MySQL, `mysql2` pool                             | yes                               | **Tested**, with random and serial ids                                               |
+| SQLite, `bun:sqlite`                             | yes                               | **Tested**                                                                           |
+| SQLite, `node:sqlite`                            | yes                               | Smoke test only: filing and reading a ticket                                         |
+| Drizzle on PostgreSQL or MySQL                   | **only with `transaction: true`** | **Tested**, with that option and random ids                                          |
+| Prisma on PostgreSQL                             | **only with `transaction: true`** | **Tested**, with that option and random ids                                          |
+| Prisma on MySQL                                  | –                                 | **Not supported**, see below                                                         |
+| Drizzle on `bun:sqlite` or `better-sqlite3`      | **no, whatever the option says**  | **Not supported**, see below                                                         |
+| Other Drizzle and Prisma setups                  | only with `transaction: true`     | Not tested                                                                           |
+| `better-sqlite3`, Kysely `{ db }`, `{ dialect }` | see the adapter's source          | Not tested                                                                           |
+| MongoDB, Cloudflare D1                           | D1: no                            | Not tested                                                                           |
+| SQL Server                                       | –                                 | **Not supported.** Long messages do not fit its columns.                             |
+| Memory adapter                                   | yes                               | Development only: no unique indexes, and paging is unreliable among equal timestamps |
 
 **Prisma on MySQL** first looks for the row and then updates it by id alone. In our test with Prisma 7.10 all
 of several concurrent edits to one version succeeded, and all of several workers got the same event. Edits can

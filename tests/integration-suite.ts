@@ -218,7 +218,7 @@ export function integrationSuite(
           (error) => error.body?.code ?? String(error),
         );
         expect([0, "VALIDATION_ERROR"]).toContain(filtered);
-        const cursor = btoa(encodeURIComponent(JSON.stringify(["updatedAt:desc", 1e12, id])));
+        const cursor = btoa(encodeURIComponent(JSON.stringify(["updatedAt:desc", id, 1e12])));
         const paged = await api.listHelpdeskTickets({ query: { cursor }, headers }).then(
           ({ items }) => items.length,
           (error) => error.body?.code ?? String(error),

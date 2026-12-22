@@ -20,10 +20,12 @@ repeat others.
 - **A range instead of equality**, because a row written by other means can have microseconds.
 - **Cost:** one more indexed query per following page, and another one when a page ends among equal timestamps.
 - **A row added later, with the timestamp of an item already returned, is only seen if its id is higher.** Ids are
-  random, so this is chance. The first page always shows it.
+  random, so this is chance. Reading from the first page again shows it.
+- **Not on Better Auth's memory adapter.** It sorts with `localeCompare` but compares by character code, so items of
+  one timestamp can be missing or appear twice.
 
 ## In 0.0.1: a list of ids
 
 The cursor listed every id already returned for its date. With about 150 rows of one timestamp it exceeded the
-8,192 characters that the API accepts, and paging stopped with an error. A cursor from 0.0.1 that lists more than
-one id is refused with `INVALID_CURSOR`; reload the first page.
+8,192 characters that the API accepts, and paging stopped with an error. Cursors from 0.0.1 are refused with
+`INVALID_CURSOR`, because they assume another order among equal timestamps. Reload the first page.

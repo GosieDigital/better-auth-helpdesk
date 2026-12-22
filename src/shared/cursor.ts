@@ -9,19 +9,22 @@ export interface Cursor {
 // About the years 1020 to 2920, which the date types of every database can compare with.
 const MAX_TIME = 3e13;
 
+/**
+ * The id comes first because 0.0.1 put it last: its cursors assume another order among equal
+ * dates, so following them could skip items.
+ */
 export const encodeCursor = (tag: string, { time, id }: Cursor): string =>
-  btoa(encodeURIComponent(JSON.stringify([tag, time, id])));
+  btoa(encodeURIComponent(JSON.stringify([tag, id, time])));
 
 /** `tag` names the sort order; a cursor from a differently sorted list is rejected. */
 export function decodeCursor(tag: string, cursor: string): Cursor {
   try {
-    const [actualTag, time, id, extra] = JSON.parse(decodeURIComponent(atob(cursor)));
+    const [actualTag, id, time] = JSON.parse(decodeURIComponent(atob(cursor)));
     if (
       actualTag === tag &&
       Number.isInteger(time) &&
       Math.abs(time) <= MAX_TIME &&
-      typeof id === "string" &&
-      extra === undefined
+      typeof id === "string"
     ) {
       return { time, id };
     }

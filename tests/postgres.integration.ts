@@ -23,6 +23,32 @@ for (const generateId of [undefined, "uuid", "serial"] as const) {
   await (await getMigrations(options)).runMigrations();
   integrationSuite(`PostgreSQL, ${generateId ?? "default"} ids`, pool, generateId);
 
+  test(`pages through microseconds that other tools wrote, with ${generateId ?? "default"} ids`, async () => {
+    const auth = betterAuth(options);
+    const { id, headers } = await signUp(auth);
+    const file = () =>
+      auth.api.createHelpdeskCustomerTicket({ body: { subject: "S", body: "B" }, headers });
+    const expected: string[] = [];
+    for (let i = 0; i < 12; i++) expected.push((await file()).ticket.id);
+    await pool.query(
+      `UPDATE "helpdeskTicket" SET "createdAt" = '2026-01-01T00:00:00.123Z'::timestamptz
+         + (random() * 999)::int * interval '1 microsecond'
+       WHERE "contactId" IN (SELECT id FROM "helpdeskContact" WHERE "userId" = $1)`,
+      [id],
+    );
+    const seen: string[] = [];
+    let cursor: string | undefined;
+    do {
+      const page = await auth.api.listHelpdeskCustomerTickets({
+        query: { limit: 5, ...(cursor && { cursor }) },
+        headers,
+      });
+      seen.push(...page.items.map((ticket) => ticket.id));
+      cursor = page.nextCursor ?? undefined;
+    } while (cursor);
+    expect(seen.sort()).toEqual(expected.sort());
+  });
+
   test(`the ${generateId ?? "default"} migration creates the declared indexes and nothing remains to migrate`, async () => {
     const { rows } = await pool.query("SELECT indexdef FROM pg_indexes WHERE schemaname = $1", [
       schema,
