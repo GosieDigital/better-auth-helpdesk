@@ -18,7 +18,8 @@ Load the `gosiedigital-helpdesk-development` skill before changing `src/` or `te
 - `bun test tests -t "name"`: one test.
 - `bun run format`: fix formatting and safe lint findings.
 - `bun run test:compat`: every supported Better Auth version. `test:package`: the packed tarball on Node.
-- `TEST_POSTGRES_URL=... bun run test:postgres`: needs a disposable database.
+- `TEST_POSTGRES_URL=... bun run test:postgres`: needs a disposable database. Also `test:mysql` with
+  `TEST_MYSQL_URL` (no database name), and `test:orm` with both.
 
 ## Not obvious
 

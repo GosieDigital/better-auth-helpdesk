@@ -45,7 +45,7 @@ public issue.
 - **`ingestHelpdeskMessage` trusts you** to have matched the sender. A `From` header alone proves nothing.
 - **Hooks and realtime events** include internal notes. Check `visibility`.
 - **Deleting an organization:** call `purgeHelpdeskOrganization`, for example from the organization plugin's
-  `afterDeleteOrganization` hook. Until then, unexpired access tokens keep working.
+  `afterDeleteOrganization` hook. Its access tokens stop working at once, but the data stays until then.
 - **Deleting a user** keeps their contact's name and address. Erasing single contacts is on the roadmap.
 
 ## Not covered

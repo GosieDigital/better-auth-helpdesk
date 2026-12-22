@@ -4,14 +4,14 @@ A headless helpdesk for applications that use [Better Auth](https://www.better-a
 conversations, internal notes, contacts and permissions to the auth server and database you already have. You build
 the UI, or none.
 
-> **0.0.1 is a foundation.** It has no email, live chat, attachments, automations or search yet. See the
+> **This is an early version.** It has no email, live chat, attachments, automations or search yet. See the
 > [roadmap](docs/ROADMAP.md).
 
 - **No second system.** Agents are your Better Auth users. Tables live next to your user table.
 - **Customers need no account.** A visitor gets a token that opens their ticket and nothing else.
 - **Single or multi-tenant.** One helpdesk for your app, or one per Better Auth organization.
 - **Hooks that do not lose events.** After hooks run from an outbox, with retries.
-- **Small.** About 10.9 KiB gzipped on the server, 0.3 KiB on the client; `zod` is the only dependency.
+- **Small.** About 11.2 KiB gzipped on the server, 0.3 KiB on the client; `zod` is the only dependency.
 
 ## Install
 
@@ -50,7 +50,15 @@ npx auth@latest migrate
 ```
 
 With Drizzle or Prisma use `generate` instead, and **set `transaction: true` in the adapter options**. It is off by
-default, and without it a crash can leave half-written tickets ([details](docs/DATABASE-DESIGN.md)).
+default, and without it a crash can leave half-written tickets.
+
+| Database   | Better Auth directly  | Drizzle                         | Prisma     |
+| ---------- | --------------------- | ------------------------------- | ---------- |
+| PostgreSQL | Tested (`pg`)         | Tested                          | Tested     |
+| MySQL      | Tested (`mysql2`)     | Tested                          | Do not use |
+| SQLite     | Tested (`bun:sqlite`) | Synchronous drivers: do not use | Not tested |
+
+[Details, reasons and other databases](docs/DATABASE-DESIGN.md)
 
 ```ts
 // auth-client.ts

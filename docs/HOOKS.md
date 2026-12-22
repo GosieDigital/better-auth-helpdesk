@@ -70,6 +70,10 @@ the event.
 - **One event is one delivery.** If the realtime provider fails, the after hook runs again as well.
 - The events of one operation are delivered one after the other. If the first ones use up the lease, the sweep
   delivers the rest.
+- **Not exactly once.** Several sweeps at once share the events between them: each is claimed by one worker,
+  for the length of the lease. After that another one may take it, whether the first has died or is only slow.
+- An event whose workers all die is dead after 8 attempts too, so it cannot stop the others.
+- Retrying a dead event gives it 8 new attempts.
 - **Order is not guaranteed** once something is retried.
 - Events nobody listens to are not stored. Adding a hook later does not replay the past.
 

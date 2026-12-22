@@ -20,6 +20,8 @@ bun run check
 | `bun run test:compat`   | Every supported Better Auth version passes. Accepts versions: `bun run test:compat 1.7.31`       |
 | `bun run test:package`  | The packed tarball works on Node.js, and its types resolve under strict pnpm                     |
 | `bun run test:postgres` | The repository contract holds on PostgreSQL. Needs `TEST_POSTGRES_URL` for a disposable database |
+| `bun run test:mysql`    | The same on MySQL. Needs `TEST_MYSQL_URL` for a disposable server, without a database name       |
+| `bun run test:orm`      | The same through Drizzle and Prisma. Needs both variables                                        |
 | `bun run bench`         | Prints baselines for the hot paths                                                               |
 
 ## Before you change something
@@ -56,7 +58,7 @@ a hook only delays the answer. A Git client that does not find `bun` needs its f
 
 ## Changesets
 
-A pull request that changes `src/`, or the dependencies, exports or engines in `package.json`, needs a changeset: what users will read in the changelog, and how big the change is.
+A pull request that changes `src/`, or anything in `package.json` that users notice, needs a changeset: what users will read in the changelog, and how big the change is.
 
 ```bash
 bun run changeset

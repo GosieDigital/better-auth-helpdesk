@@ -1,11 +1,29 @@
-# 5. Cursors that remember ids
+# 5. Cursors without a nested where
 
 Lists are sorted by a date. The usual cursor needs `date < x OR (date = x AND id < y)`, which Better Auth
 `where` clauses cannot express. Offsets can, but skip and repeat items when rows are added.
 
-Our cursor holds the last date and the ids already returned with exactly that date. The next page asks for
-`date <= x AND id NOT IN (seen)`.
+## Since 0.0.2: date and id, in two queries
 
-The cursor grows with the number of rows that share one millisecond, which is one or two in practice. A bulk
-import that gives many rows the same timestamp breaks this: after roughly 150 of them the cursor exceeds the
-8,192 characters that the API accepts. We accept that limit for 0.0.1.
+The cursor holds the date and the id of the last item. The next page is read in two steps:
+
+1. the rest of that millisecond: `date in [x, x + 1 ms) AND id > y`, sorted by id;
+2. if the page is not full yet, what comes after it, sorted by date.
+
+A query can sort by one field only, so rows of one millisecond come out of step 2 in no particular order. If the
+page ends among such rows, they are read again, sorted by id. Otherwise the next page would skip some of them and
+repeat others.
+
+- **Constant size.** Any number of rows may share a timestamp.
+- **The database compares ids, never our code.** Collations differ, and only the database's own order is
+  consistent with its own `id > y`.
+- **A range instead of equality**, because a row written by other means can have microseconds.
+- **Cost:** one more indexed query per following page, and another one when a page ends among equal timestamps.
+- **A row added later, with the timestamp of an item already returned, is only seen if its id is higher.** Ids are
+  random, so this is chance. The first page always shows it.
+
+## In 0.0.1: a list of ids
+
+The cursor listed every id already returned for its date. With about 150 rows of one timestamp it exceeded the
+8,192 characters that the API accepts, and paging stopped with an error. A cursor from 0.0.1 that lists more than
+one id is refused with `INVALID_CURSOR`; reload the first page.

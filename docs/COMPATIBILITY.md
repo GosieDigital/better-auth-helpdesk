@@ -3,16 +3,30 @@
 A version counts as supported when the type check and the whole test suite pass on it. `bun run test:compat`
 installs each one into an isolated copy and runs both.
 
-| Better Auth   | Status           | Verification                                                                 | better-call | zod                 |
-| ------------- | ---------------- | ---------------------------------------------------------------------------- | ----------- | ------------------- |
-| 1.7.21        | Oldest supported | All tests and types pass                                                     | 1.4.5       | 4.3.6 (our minimum) |
-| 1.7.31        | Stable target    | All tests and types pass; also the packed tarball on Node.js, and PostgreSQL | 1.4.6       | 4.6.7               |
-| 1.8.0-beta.13 | Experimental     | All tests and types pass                                                     | 1.4.6       | 4.6.7               |
+| Better Auth   | Status           | Verification                                                            | better-call | zod                 |
+| ------------- | ---------------- | ----------------------------------------------------------------------- | ----------- | ------------------- |
+| 1.7.21        | Oldest supported | All tests and types pass, in every CI run                               | 1.4.5       | 4.3.6 (our minimum) |
+| 1.7.22–1.7.30 | Supported        | All tests and types pass, each run once for 0.0.2                       | 1.4.5–1.4.6 | 4.6.7               |
+| 1.7.31        | Stable target    | As 1.7.21; also the packed tarball on Node.js, and every database below | 1.4.6       | 4.6.7               |
+| 1.8.0-beta.13 | Experimental     | All tests and types pass, in every CI run                               | 1.4.6       | 4.6.7               |
 
-Last run: 2026-12-22, with Bun 1.5.0 on Linux x64. The releases between 1.7.21 and 1.7.31 are in range; of
-those, 1.7.22 and 1.7.24 were also run.
+Last run: 2026-12-22, with Bun 1.5.0 on Linux x64. On that day 1.7.31 was the newest stable release and
+1.8.0-beta.13 the newest beta.
 
-The peer range excludes 1.8.0 itself on purpose: it is not out, so it is not tested.
+The peer range excludes 1.8.0 itself on purpose: it is not out, so it is not tested. The range does admit later
+betas of 1.8.0, which are not tested either.
+
+## Databases
+
+| Database                         | Through                                           | Command                 |
+| -------------------------------- | ------------------------------------------------- | ----------------------- |
+| SQLite                           | `bun:sqlite`                                      | `bun run test`          |
+| PostgreSQL 16                    | `pg` 8.23                                         | `bun run test:postgres` |
+| MySQL 8.0 (locally), 8.4 (CI)    | `mysql2` 3.27                                     | `bun run test:mysql`    |
+| PostgreSQL 16, MySQL 8.0 and 8.4 | Drizzle 0.45.4, with `transaction: true`          | `bun run test:orm`      |
+| PostgreSQL 16                    | Prisma 7.10.1 with `@prisma/adapter-pg`, likewise | `bun run test:orm`      |
+
+What does not work, and why: [DATABASE-DESIGN.md](DATABASE-DESIGN.md#what-is-guaranteed-depends-on-your-adapter).
 
 ## Why not 1.7.0
 
