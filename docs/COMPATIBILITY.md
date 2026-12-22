@@ -1,18 +1,54 @@
 # Compatibility
 
-A version counts as supported when the type check and the whole test suite pass on it. `bun run test:compat`
-installs each one into an isolated copy and runs both.
+A version counts as supported when the type check and the whole test suite pass on it. `bun run test:compat <version>`
+installs it into an isolated copy and runs both. **CI does this for three versions only.** The others were run by hand
+before the release, and nothing repeats that automatically.
 
-| Better Auth   | Status           | Verification                                                                 | better-call | zod                 |
-| ------------- | ---------------- | ---------------------------------------------------------------------------- | ----------- | ------------------- |
-| 1.7.21        | Oldest supported | All tests and types pass                                                     | 1.4.5       | 4.3.6 (our minimum) |
-| 1.7.31        | Stable target    | All tests and types pass; also the packed tarball on Node.js, and PostgreSQL | 1.4.6       | 4.6.7               |
-| 1.8.0-beta.13 | Experimental     | All tests and types pass                                                     | 1.4.6       | 4.6.7               |
+| Better Auth   | Status           | In every CI run | By hand for 0.0.2 | better-call | zod                 |
+| ------------- | ---------------- | --------------- | ----------------- | ----------- | ------------------- |
+| 1.7.21        | Oldest supported | **Yes**         | Yes               | 1.4.5       | 4.3.6 (our minimum) |
+| 1.7.22–1.7.30 | Supported        | No              | Yes, each of them | 1.4.5–1.4.6 | 4.6.7               |
+| 1.7.31        | Stable target    | **Yes**         | Yes               | 1.4.6       | 4.6.7               |
+| 1.8.0-beta.13 | Experimental     | **Yes**         | Yes               | 1.4.6       | 4.6.7               |
 
-Last run: 2026-12-22, with Bun 1.5.0 on Linux x64. The releases between 1.7.21 and 1.7.31 are in range; of
-those, 1.7.22 and 1.7.24 were also run.
+These runs use SQLite. By hand means: on 2026-12-22, with Bun 1.5.0 on Linux x64. On that day 1.7.31 was the newest
+stable release and 1.8.0-beta.13 the newest beta.
 
-The peer range excludes 1.8.0 itself on purpose: it is not out, so it is not tested.
+The peer range excludes 1.8.0 itself on purpose: it is not out, so it is not tested. The range does admit later
+betas of 1.8.0, which are not tested either.
+
+## Databases
+
+All with Better Auth 1.7.31. Other Better Auth versions were not combined with these databases.
+
+| Database   | Through                                                      | In every CI run | By hand for 0.0.2 | Command                 |
+| ---------- | ------------------------------------------------------------ | --------------- | ----------------- | ----------------------- |
+| SQLite     | `bun:sqlite`                                                 | Yes             | Yes               | `bun run test`          |
+| PostgreSQL | `pg` 8.23                                                    | 16              | 16                | `bun run test:postgres` |
+| MySQL      | `mysql2` 3.27                                                | 8.4             | 8.0               | `bun run test:mysql`    |
+| PostgreSQL | Drizzle 0.45.4, `transaction: true`                          | 16              | 16                | `bun run test:orm`      |
+| MySQL      | Drizzle 0.45.4, `transaction: true`                          | 8.4             | 8.0               | `bun run test:orm`      |
+| PostgreSQL | Prisma 7.10.1 with `@prisma/adapter-pg`, `transaction: true` | 16              | 16                | `bun run test:orm`      |
+
+**Not supported,** because of known defects: Prisma on MySQL, Drizzle with synchronous SQLite drivers, SQL Server.
+**Not tested:** everything else, including MariaDB, MongoDB, Cloudflare D1, `better-sqlite3`, Prisma on SQLite, and
+UUID or serial ids through Drizzle or Prisma. Reasons and details:
+[DATABASE-DESIGN.md](DATABASE-DESIGN.md#what-is-guaranteed-depends-on-your-adapter).
+
+## Package managers
+
+`bun run test:package` installs the packed tarball into an empty project, runs server and client, and compiles against
+the types with `nodenext` and `bundler` resolution. CI does this on every run, for each of these with Better Auth 1.7.31
+and 1.8.0-beta.13:
+
+| Installed with             | Runs on      |
+| -------------------------- | ------------ |
+| npm                        | Node.js      |
+| Bun                        | Node.js, Bun |
+| pnpm, without any hoisting | Node.js      |
+
+Yarn is not tested. `better-call` is an optional peer: our types name it, our code never imports it, and Better Auth
+always installs it.
 
 ## Why not 1.7.0
 
@@ -36,8 +72,8 @@ differ. No version switches exist in the code.
 
 ## Runtimes
 
-| Runtime       | Verification                                                                           |
-| ------------- | -------------------------------------------------------------------------------------- |
-| Node.js 22.24 | The packed package, server and client (`bun run test:package`)                         |
-| Bun 1.5.0     | The whole suite                                                                        |
-| Others        | Not tested. The code uses only web standard APIs (`crypto.subtle`, `Headers`, `btoa`). |
+| Runtime    | Verification                                                                           |
+| ---------- | -------------------------------------------------------------------------------------- |
+| Node.js 22 | The packed package, server and client (`bun run test:package`)                         |
+| Bun 1.5    | The whole suite, and the packed package                                                |
+| Others     | Not tested. The code uses only web standard APIs (`crypto.subtle`, `Headers`, `btoa`). |

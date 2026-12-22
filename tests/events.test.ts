@@ -1,5 +1,8 @@
 import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { HelpdeskEvent, HelpdeskOptions } from "../src/index.js";
 import { codeOf, createAuth, signUp } from "./harness.js";
 
@@ -178,6 +181,83 @@ describe("events", () => {
     fastForward();
     await auth.api.sweepHelpdeskOutbox({});
     expect(calls).toBe(1);
+  });
+
+  test("a process killed while it delivers loses nothing", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "helpdesk-crash-"));
+    try {
+      const file = join(directory, "crash.db");
+      const child = Bun.spawnSync(["bun", join(import.meta.dir, "crash-worker.ts"), file], {
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      expect([child.signalCode, child.stdout.toString()]).toEqual(["SIGKILL", "delivering"]);
+
+      const database = new Database(file);
+      const received: string[] = [];
+      const auth = await createAuth(
+        { hooks: { afterTicketCreate: (event) => void received.push(event.data.ticketId) } },
+        { database },
+      );
+      const tickets = database.query("SELECT id FROM helpdeskTicket").all() as { id: string }[];
+      expect(tickets).toHaveLength(1);
+      // The dead process still holds its lease.
+      expect((await auth.api.sweepHelpdeskOutbox({})).delivered).toBe(0);
+      database.run('UPDATE helpdeskOutbox SET "availableAt" = ?', [new Date(0).toISOString()]);
+      expect((await auth.api.sweepHelpdeskOutbox({})).delivered).toBe(1);
+      expect(received).toEqual(tickets.map((ticket) => ticket.id));
+      expect(database.query("SELECT * FROM helpdeskOutbox").all()).toEqual([]);
+      database.close();
+    } finally {
+      rmSync(directory, { recursive: true });
+    }
+  });
+
+  test("an event that kills every worker ends as dead and is delivered no more", async () => {
+    let calls = 0;
+    const { auth, create, database, outbox, fastForward } = await setup({
+      outbox: { dispatch: "manual", maxAttempts: 3 },
+      hooks: { afterTicketCreate: () => void calls++ },
+    });
+    await create();
+    // Three workers claimed it and none lived to report back.
+    database.run("UPDATE helpdeskOutbox SET attempts = 3");
+    fastForward();
+    expect(await auth.api.sweepHelpdeskOutbox({})).toEqual({ delivered: 0, retrying: 0, dead: 1 });
+    expect(await auth.api.sweepHelpdeskOutbox({})).toEqual({ delivered: 0, retrying: 0, dead: 0 });
+    expect(calls).toBe(0);
+    expect(outbox()).toEqual([{ type: "ticket.created", status: "dead", attempts: 3 }]);
+  });
+
+  test("a delivery that outlives its lease is repeated with the same id, then settles", async () => {
+    const ids: string[] = [];
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const { auth, create, outbox, fastForward } = await setup({
+      outbox: { dispatch: "manual" },
+      hooks: {
+        async afterTicketCreate(event) {
+          ids.push(event.id);
+          if (ids.length === 1) {
+            await gate;
+            throw new Error("too late");
+          }
+        },
+      },
+    });
+    await create();
+    const slow = auth.api.sweepHelpdeskOutbox({});
+    while (ids.length === 0) await Bun.sleep(1);
+    fastForward();
+    expect((await auth.api.sweepHelpdeskOutbox({})).delivered).toBe(1);
+    // The slow worker fails afterwards. It must not bring the delivered event back.
+    release();
+    await slow;
+    expect(outbox()).toEqual([]);
+    expect(ids).toHaveLength(2);
+    expect(new Set(ids).size).toBe(1);
   });
 
   test("a rolled-back operation publishes nothing", async () => {

@@ -1,4 +1,4 @@
-// Runs the packed package on Node.js, without Bun or TypeScript.
+// Runs the packed package without TypeScript, on Node.js or Bun.
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { helpdesk } from "@gosiedigital/better-auth-helpdesk";
@@ -31,7 +31,7 @@ const client = createAuthClient({
 });
 const created = await client.helpdesk.customer.ticket.create({
   email: "visitor@example.com",
-  subject: "Hello from Node",
+  subject: "Hello from the package",
   body: "It works",
 });
 assert.equal(created.error, null);
@@ -39,6 +39,7 @@ token = created.data.accessToken;
 const { data } = await client.helpdesk.customer.ticket.get({
   query: { ticketId: created.data.ticket.id },
 });
-assert.equal(data.subject, "Hello from Node");
+assert.equal(data.subject, "Hello from the package");
 assert.deepEqual(received, ["ticket.created"]);
-console.log(`Node ${process.version}: packed package works`);
+const runtime = process.versions.bun ? `Bun ${process.versions.bun}` : `Node ${process.version}`;
+console.log(`${runtime}: packed package works`);

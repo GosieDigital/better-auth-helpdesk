@@ -1,67 +1,97 @@
 import { afterAll, expect, test } from "bun:test";
-import { betterAuth, type DBAdapter } from "better-auth";
+import { betterAuth } from "better-auth";
 import { getMigrations } from "better-auth/db/migration";
 import { Pool } from "pg";
-import { helpdesk } from "../src/index.js";
-import { createBetterAuthRepository } from "../src/repositories/better-auth.js";
 import { signUp } from "./harness.js";
-import { repositoryContract } from "./repository-contract.js";
+import { integrationOptions } from "./integration-options.js";
+import { integrationSuite } from "./integration-suite.js";
 
 // Not part of `bun test tests`: needs a server. Fails rather than skips without one, so
-// a green run always means PostgreSQL was tested. Works in its own schema.
+// a green run always means PostgreSQL was tested. Works in its own schemas.
 const connectionString = process.env.TEST_POSTGRES_URL;
 if (!connectionString) throw new Error("Set TEST_POSTGRES_URL to a disposable database");
 
-const schema = `helpdesk_test_${Date.now()}`;
-const pool = new Pool({ connectionString, options: `-c search_path=${schema}` });
-await pool.query(`CREATE SCHEMA ${schema}`);
-afterAll(async () => {
-  await pool.query(`DROP SCHEMA ${schema} CASCADE`);
-  await pool.end();
-});
-
-const auth = betterAuth({
-  baseURL: "http://localhost:3000",
-  secret: "test-secret-that-is-long-enough-for-better-auth",
-  database: pool,
-  emailAndPassword: { enabled: true },
-  logger: { disabled: true },
-  plugins: [helpdesk({ agents: { resolveRoles: () => "admin" }, requireTransactions: true })],
-});
-await (await getMigrations(auth.options)).runMigrations();
-
-repositoryContract("PostgreSQL", async () =>
-  createBetterAuthRepository((await auth.$context).adapter as unknown as DBAdapter),
-);
-
-test("racing requests with one idempotency key create one ticket", async () => {
-  const { headers } = await signUp(auth);
-  const { contact } = await auth.api.createHelpdeskContact({
-    body: { email: "c@example.com" },
-    headers,
+for (const generateId of [undefined, "uuid", "serial"] as const) {
+  const schema = `helpdesk_test_${generateId ?? "default"}_${Date.now()}`;
+  const pool = new Pool({ connectionString, options: `-c search_path=${schema}` });
+  await pool.query(`CREATE SCHEMA ${schema}`);
+  afterAll(async () => {
+    await pool.query(`DROP SCHEMA ${schema} CASCADE`);
+    await pool.end();
   });
-  const results = await Promise.all(
-    Array.from({ length: 8 }, () =>
-      auth.api.createHelpdeskTicket({
-        body: { contactId: contact.id, subject: "S", body: "B", idempotencyKey: "same-key-1" },
-        headers,
-      }),
-    ),
-  );
-  expect(new Set(results.map((result) => result.ticket.id)).size).toBe(1);
-  const { rows } = await pool.query('SELECT count(*)::int AS n FROM "helpdeskTicket"');
-  const { items } = await auth.api.listHelpdeskTickets({ query: {}, headers });
-  expect(items).toHaveLength(1);
-  expect(rows[0].n).toBeGreaterThanOrEqual(1);
-});
+  const options = integrationOptions(pool, {}, generateId);
+  await (await getMigrations(options)).runMigrations();
+  integrationSuite(`PostgreSQL, ${generateId ?? "default"} ids`, pool, generateId);
 
-test("the migration creates the declared indexes and nothing remains to migrate", async () => {
-  const { rows } = await pool.query("SELECT indexdef FROM pg_indexes WHERE schemaname = $1", [
-    schema,
-  ]);
-  const indexes = rows.map((row) => row.indexdef as string).join("\n");
-  expect(indexes).toMatch(/UNIQUE INDEX .*"helpdeskContact" .*"scopeKey", "identityKey"/);
-  expect(indexes).toMatch(/"helpdeskMessage" .*"scopeKey", "conversationId", "createdAt"/);
-  const pending = await getMigrations(auth.options);
-  expect([pending.toBeCreated, pending.toBeAdded, pending.toBeAddedIndexes]).toEqual([[], [], []]);
+  test(`pages through microseconds that other tools wrote, with ${generateId ?? "default"} ids`, async () => {
+    const auth = betterAuth(options);
+    const { id, headers } = await signUp(auth);
+    const file = () =>
+      auth.api.createHelpdeskCustomerTicket({ body: { subject: "S", body: "B" }, headers });
+    const expected: string[] = [];
+    for (let i = 0; i < 12; i++) expected.push((await file()).ticket.id);
+    await pool.query(
+      `UPDATE "helpdeskTicket" SET "createdAt" = '2026-01-01T00:00:00.123Z'::timestamptz
+         + (random() * 999)::int * interval '1 microsecond'
+       WHERE "contactId" IN (SELECT id FROM "helpdeskContact" WHERE "userId" = $1)`,
+      [id],
+    );
+    const seen: string[] = [];
+    let cursor: string | undefined;
+    do {
+      const page = await auth.api.listHelpdeskCustomerTickets({
+        query: { limit: 5, ...(cursor && { cursor }) },
+        headers,
+      });
+      seen.push(...page.items.map((ticket) => ticket.id));
+      cursor = page.nextCursor ?? undefined;
+    } while (cursor);
+    expect(seen.sort()).toEqual(expected.sort());
+  });
+
+  test(`the ${generateId ?? "default"} migration creates the declared indexes and nothing remains to migrate`, async () => {
+    const { rows } = await pool.query("SELECT indexdef FROM pg_indexes WHERE schemaname = $1", [
+      schema,
+    ]);
+    const indexes = rows.map((row) => row.indexdef as string).join("\n");
+    expect(indexes).toMatch(/UNIQUE INDEX .*"helpdeskContact" .*"scopeKey", "identityKey"/);
+    expect(indexes).toMatch(/"helpdeskMessage" .*"scopeKey", "conversationId", "createdAt"/);
+    const pending = await getMigrations(options);
+    expect([pending.toBeCreated, pending.toBeAdded, pending.toBeAddedIndexes]).toEqual([
+      [],
+      [],
+      [],
+    ]);
+  });
+}
+
+test("ids from before a switch to UUIDs keep working", async () => {
+  const schema = `helpdesk_test_switched_${Date.now()}`;
+  const pool = new Pool({ connectionString, options: `-c search_path=${schema}` });
+  await pool.query(`CREATE SCHEMA ${schema}`);
+  try {
+    // Text columns with random ids, which Better Auth's migrations do not convert.
+    await (await getMigrations(integrationOptions(pool))).runMigrations();
+    const before = betterAuth(integrationOptions(pool));
+    const { id, headers } = await signUp(before);
+    const file = () =>
+      before.api.createHelpdeskCustomerTicket({ body: { subject: "S", body: "B" }, headers });
+    const { ticket } = await file();
+    await file();
+
+    const { api } = betterAuth(integrationOptions(pool, {}, "uuid"));
+    const assigned = await api.assignHelpdeskTicket({
+      body: { ticketId: ticket.id, assigneeId: id },
+      headers,
+    });
+    expect(assigned.assigneeId).toBe(id);
+    const first = await api.listHelpdeskTickets({ query: { limit: 1 }, headers });
+    const cursor = first.nextCursor as string;
+    const second = await api.listHelpdeskTickets({ query: { limit: 1, cursor }, headers });
+    expect(second.items).toHaveLength(1);
+    expect(second.items[0]?.id).not.toBe(first.items[0]?.id as string);
+  } finally {
+    await pool.query(`DROP SCHEMA ${schema} CASCADE`);
+    await pool.end();
+  }
 });

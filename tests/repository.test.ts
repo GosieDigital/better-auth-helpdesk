@@ -5,12 +5,14 @@ import { memoryAdapter } from "better-auth/adapters/memory";
 import { getMigrations } from "better-auth/db/migration";
 import { helpdesk } from "../src/index.js";
 import { createBetterAuthRepository } from "../src/repositories/better-auth.js";
-import { adapterOf, BASE_URL, createAuth, repositoryOf } from "./harness.js";
+import { adapterOf, BASE_URL, createAuth } from "./harness.js";
+import { integrationOptions } from "./integration-options.js";
+import { integrationSuite } from "./integration-suite.js";
 import { repositoryContract } from "./repository-contract.js";
 
-repositoryContract("SQLite", async () => {
-  return repositoryOf(await createAuth());
-});
+const sqlite = new Database(":memory:");
+await (await getMigrations(integrationOptions(sqlite))).runMigrations();
+integrationSuite("SQLite", sqlite);
 
 // Serial ids exercise the id conversion that foreign keys and cursors depend on.
 repositoryContract("SQLite with serial ids", async () => {

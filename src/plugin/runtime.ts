@@ -115,6 +115,7 @@ export function createRuntime(options: HelpdeskOptions, context: AuthContext) {
     service,
     findMembership,
     permissionsOf,
+    logError,
     /** Null if the organization does not exist. */
     async findOrganizationScope(organizationId: string): Promise<HelpdeskScope | null> {
       const organization = await adapter.findOne<{ id: string }>({

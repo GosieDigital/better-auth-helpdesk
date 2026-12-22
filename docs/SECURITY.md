@@ -20,6 +20,9 @@ public issue.
   contract marks them.
 - A record in another tenant gives the same answer as one that does not exist. So does an organization you
   are not a member of.
+- A pagination cursor is not signed, and clients can make one up. It only says where in a list to start. The scope,
+  the owner and the visibility are filters of every query, so a made-up cursor shows nothing that the first page
+  would not lead to.
 - In single-tenant mode an `organizationId` in the request is ignored.
 
 ## Customers
@@ -32,6 +35,7 @@ public issue.
   Show agents that flag. The name is a claim too: the first one given for an address stays.
 - Customer responses are built from allow-lists. Internal notes, assignee, priority and agents' ids are not
   in them, nor is `updatedAt`, which would show when a note was written.
+  With `generateId: "serial"`, a gap between the ids of two messages can still hint at one. Random ids do not.
 - Sessions are checked against the database, not the cookie cache, so a revoked session stops working at once.
 - Responses with data are marked `Cache-Control: no-store`.
 
@@ -45,7 +49,7 @@ public issue.
 - **`ingestHelpdeskMessage` trusts you** to have matched the sender. A `From` header alone proves nothing.
 - **Hooks and realtime events** include internal notes. Check `visibility`.
 - **Deleting an organization:** call `purgeHelpdeskOrganization`, for example from the organization plugin's
-  `afterDeleteOrganization` hook. Until then, unexpired access tokens keep working.
+  `afterDeleteOrganization` hook. Its access tokens stop working at once, but the data stays until then.
 - **Deleting a user** keeps their contact's name and address. Erasing single contacts is on the roadmap.
 
 ## Not covered

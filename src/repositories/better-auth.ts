@@ -1,8 +1,10 @@
 import type { DBAdapter, DBTransactionAdapter, Where } from "better-auth";
+import { HelpdeskError } from "../core/errors.js";
 import { fromScopeKey, type HelpdeskScope, toScopeKey } from "../core/scope.js";
 import type { Contact, Conversation, Message, Page, PageRequest, Ticket } from "../core/types.js";
 import type { HelpdeskEvent } from "../events/events.js";
 import { decodeCursor, encodeCursor } from "../shared/cursor.js";
+import { isMalformedValue } from "../shared/ids.js";
 import type { HelpdeskRepository, OutboxRecord } from "./contract.js";
 
 export const MODELS = {
@@ -19,9 +21,7 @@ export function createBetterAuthRepository(adapter: DBAdapter): HelpdeskReposito
   // The adapter factory stores `false` here when `transaction()` only runs sequentially.
   const transactions = typeof adapter.options?.adapterConfig.transaction === "function";
   return build(adapter, transactions, (work) =>
-    adapter.transaction((trx) =>
-      work(build(trx, transactions, (nested) => nested(build(trx, transactions, null)))),
-    ),
+    adapter.transaction((trx) => work(build(trx, transactions, null))),
   );
 }
 
@@ -32,6 +32,7 @@ function build(
   transactions: boolean,
   runTransaction: RunTransaction | null,
 ): HelpdeskRepository {
+  const paginate = createPaginate(db);
   const repository: HelpdeskRepository = {
     capabilities: { transactions },
     transaction: (work) => (runTransaction ? runTransaction(work) : work(repository)),
@@ -49,7 +50,7 @@ function build(
         if (query.assigneeId !== undefined) where.push(is("assigneeId", query.assigneeId));
         if (query.teamId !== undefined) where.push(is("teamId", query.teamId));
         if (query.contactId !== undefined) where.push(is("contactId", query.contactId));
-        return paginate(db, MODELS.ticket, where, query, query.sortBy, query.order, toTicket);
+        return paginate(MODELS.ticket, where, query, query.sortBy, query.order, toTicket);
       },
       async update(scope, id, patch, guard) {
         const where = [...scopeWhere(scope), is("id", id)];
@@ -74,7 +75,6 @@ function build(
       findById: (scope, id) => findOne(db, MODELS.conversation, scope, "id", id, toConversation),
       listByTicket: (scope, ticketId, page) =>
         paginate(
-          db,
           MODELS.conversation,
           [...scopeWhere(scope), is("ticketId", ticketId)],
           page,
@@ -92,7 +92,7 @@ function build(
       list(scope, query) {
         const where = [...scopeWhere(scope), is("conversationId", query.conversationId)];
         if (query.visibility) where.push(is("visibility", query.visibility));
-        return paginate(db, MODELS.message, where, query, "createdAt", query.order, toMessage);
+        return paginate(MODELS.message, where, query, "createdAt", query.order, toMessage);
       },
     },
 
@@ -126,7 +126,7 @@ function build(
       list(scope, query) {
         const where = scopeWhere(scope);
         if (query.email !== undefined) where.push(is("email", query.email));
-        return paginate(db, MODELS.contact, where, query, "createdAt", "desc", toContact);
+        return paginate(MODELS.contact, where, query, "createdAt", "desc", toContact);
       },
     },
 
@@ -211,12 +211,11 @@ function build(
         await db.updateMany({
           model: MODELS.outbox,
           where: claimed(record),
-          update: { status, availableAt, lastError: error.slice(0, 1000) },
+          update: { status, availableAt, lastError: error.replaceAll("\0", "").slice(0, 1000) },
         });
       },
       listDead: (scope, page) =>
         paginate(
-          db,
           MODELS.outbox,
           [...scopeWhere(scope), is("status", "dead")],
           page,
@@ -283,38 +282,79 @@ async function findOne<T>(
   return row && map(row);
 }
 
-async function paginate<T>(
-  db: DBTransactionAdapter,
-  model: string,
-  where: Where[],
-  { limit, cursor }: PageRequest,
-  sortBy: string,
-  order: "asc" | "desc",
-  map: (row: Row) => T,
-): Promise<Page<T>> {
-  const tag = `${sortBy}:${order}`;
-  const from = cursor === undefined ? null : decodeCursor(tag, cursor);
-  const rows = await db.findMany<Row>({
-    model,
-    where: from
-      ? [
+/**
+ * Lists sorted by a date, one page at a time. Rows of the same millisecond are ordered by id, in
+ * the order the database gives ids. A `where` cannot nest, so "later, or as late with a higher
+ * id" takes two queries. See ADR 0005.
+ */
+const createPaginate =
+  (db: DBTransactionAdapter) =>
+  async <T>(
+    model: string,
+    where: Where[],
+    { limit, cursor }: PageRequest,
+    sortBy: string,
+    order: "asc" | "desc",
+    map: (row: Row) => T,
+  ): Promise<Page<T>> => {
+    const tag = `${sortBy}:${order}`;
+    const from = cursor === undefined ? null : decodeCursor(tag, cursor);
+    const timeOf = (row: Row) => new Date(row[sortBy]).getTime();
+    const at = (operator: "gte" | "lt", time: number): Where => ({
+      ...is(sortBy, new Date(time)),
+      operator,
+    });
+    /** Rows of one millisecond, by id. A range, because a database may store microseconds. */
+    const sameTime = (time: number, limit: number, afterId?: string) =>
+      db.findMany<Row>({
+        model,
+        where: [
           ...where,
-          { field: sortBy, operator: order === "asc" ? "gte" : "lte", value: new Date(from.time) },
-          { field: "id", operator: "not_in", value: from.seen },
-        ]
-      : where,
-    sortBy: { field: sortBy, direction: order },
-    limit: limit + 1,
-  });
-  const page = rows.slice(0, limit);
-  const last = page.at(-1);
-  if (!last || rows.length <= limit) return { items: page.map(map), nextCursor: null };
+          at("gte", time),
+          at("lt", time + 1),
+          ...(afterId ? [{ ...is("id", afterId), operator: "gt" } as const] : []),
+        ],
+        sortBy: { field: "id", direction: "asc" },
+        limit,
+      });
 
-  const time = new Date(last[sortBy]).getTime();
-  const seen = page.filter((row) => new Date(row[sortBy]).getTime() === time).map((row) => row.id);
-  if (from?.time === time) seen.push(...from.seen);
-  return { items: page.map(map), nextCursor: encodeCursor(tag, { time, seen }) };
-}
+    const page = from
+      ? await sameTime(from.time, limit + 1, from.id).catch((error) => {
+          throw isMalformedValue(error) ? new HelpdeskError("INVALID_CURSOR") : error;
+        })
+      : [];
+    let more = page.splice(limit).length > 0;
+    if (!more) {
+      const room = limit - page.length;
+      const next = await db.findMany<Row>({
+        model,
+        where: from
+          ? [...where, order === "asc" ? at("gte", from.time + 1) : at("lt", from.time)]
+          : where,
+        sortBy: { field: sortBy, direction: order },
+        limit: room + 1,
+      });
+      const last = next[room - 1];
+      more = next.length > room;
+      if (more && last) {
+        // The page may end among rows of one millisecond, which came in no particular order.
+        // Read them again by id, or the next page would repeat some and skip others.
+        const time = timeOf(last);
+        const start = next.findIndex((row) => timeOf(row) === time);
+        if (timeOf(next[start + 1] as Row) === time) {
+          const sorted = await sameTime(time, room - start);
+          // Empty only if every one of them changed in the meantime.
+          if (sorted[0]) next.splice(start, next.length, ...sorted);
+        }
+      }
+      page.push(...next.slice(0, room));
+    }
+    const last = page.at(-1);
+    return {
+      items: page.map(map),
+      nextCursor: more && last ? encodeCursor(tag, { time: timeOf(last), id: last.id }) : null,
+    };
+  };
 
 // Explicit mappers keep storage-only columns (scopeKey, dedupeKey, identityKey) out of the domain.
 

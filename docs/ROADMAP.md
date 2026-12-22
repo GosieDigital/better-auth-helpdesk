@@ -1,6 +1,6 @@
 # Roadmap
 
-Nothing on this page exists in 0.0.1. The order is an intention, not a promise.
+Nothing on this page exists yet. The order is an intention, not a promise.
 
 ## Next
 
@@ -12,7 +12,7 @@ Nothing on this page exists in 0.0.1. The order is an intention, not a promise.
 - **Restricted agents:** only their team's or their assigned tickets.
 - **Contact management:** update, merge, delete and export, for privacy requests.
 - **Better Auth 1.8** as a stable target once it is released.
-- **CI for MySQL, Drizzle and Prisma.**
+- **More tested databases:** Drizzle and Prisma on SQLite, Cloudflare D1, MongoDB.
 
 ## Later
 

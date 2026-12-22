@@ -3,6 +3,8 @@ import type { HelpdeskRepository, HelpdeskScope } from "../src/index.js";
 
 const A: HelpdeskScope = { type: "organization", id: "tenant-a" };
 const B: HelpdeskScope = { type: "organization", id: "tenant-b" };
+/** Not the epoch: MySQL's TIMESTAMP starts one second after it. */
+const LONG_AGO = new Date("2020-01-01T00:00:00.000Z");
 
 /** What every `HelpdeskRepository` must do. Run it against your own implementation. */
 export function repositoryContract(
@@ -172,6 +174,112 @@ export function repositoryContract(
       });
     }
 
+    /** Reads a whole list page by page. `between` runs after the first page. */
+    const readAll = async (
+      scope: HelpdeskScope,
+      query: { limit: number; order: "asc" | "desc" },
+      between?: () => Promise<unknown>,
+    ) => {
+      const ids: string[] = [];
+      let cursor: string | undefined;
+      do {
+        const page = await repo.tickets.list(scope, {
+          ...query,
+          sortBy: "createdAt",
+          ...(cursor && { cursor }),
+        });
+        ids.push(...page.items.map((ticket) => ticket.id));
+        cursor = page.nextCursor ?? undefined;
+        if (cursor && ids.length === query.limit) await between?.();
+      } while (cursor);
+      return ids;
+    };
+
+    test("pages through a bulk import that gave every ticket the same timestamp", async () => {
+      const scope: HelpdeskScope = { type: "organization", id: "bulk" };
+      const time = new Date("2026-01-01T00:00:00.000Z");
+      const expected: string[] = [(await ticketIn(scope, new Date(time.getTime() - 1))).id];
+      for (let i = 0; i < 230; i++) expected.push((await ticketIn(scope, time)).id);
+      expected.push((await ticketIn(scope, new Date(time.getTime() + 1))).id);
+      for (const order of ["asc", "desc"] as const) {
+        for (const limit of [100, 7]) {
+          const ids = await readAll(scope, { limit, order });
+          expect(ids).toHaveLength(expected.length);
+          expect([...ids].sort()).toEqual([...expected].sort());
+          expect(ids[0]).toBe(expected.at(order === "asc" ? 0 : -1) as string);
+          // The same question has the same answer, whatever the page size.
+          expect(await readAll(scope, { limit, order })).toEqual(ids);
+        }
+      }
+    }, 30_000);
+
+    test("tickets that arrive while a client is paging displace nothing", async () => {
+      const scope: HelpdeskScope = { type: "organization", id: "arrivals" };
+      const at = (second: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, second));
+      const before: string[] = [];
+      for (const second of [1, 2, 2, 2, 2, 3]) {
+        before.push((await ticketIn(scope, at(second))).id);
+      }
+      const ids = await readAll(scope, { limit: 3, order: "desc" }, async () => {
+        for (const second of [1, 2, 2, 2, 4]) await ticketIn(scope, at(second));
+      });
+      expect(new Set(ids).size).toBe(ids.length);
+      expect(ids.filter((id) => before.includes(id)).sort()).toEqual([...before].sort());
+    });
+
+    test("refuses cursors that are malformed, out of range or of another sort order", async () => {
+      const scope: HelpdeskScope = { type: "organization", id: "cursors" };
+      for (let i = 0; i < 2; i++) await ticketIn(scope);
+      const list = (cursor: string) =>
+        repo.tickets.list(scope, { limit: 1, sortBy: "createdAt", order: "asc", cursor });
+      const { nextCursor } = await repo.tickets.list(scope, {
+        limit: 1,
+        sortBy: "createdAt",
+        order: "asc",
+      });
+      expect((await list(nextCursor as string)).items).toHaveLength(1);
+      const [tag, id, time] = JSON.parse(decodeURIComponent(atob(nextCursor as string)));
+      const forge = (...value: unknown[]) => btoa(encodeURIComponent(JSON.stringify(value)));
+      for (const cursor of [
+        "%%%",
+        forge(),
+        forge("updatedAt:asc", id, time),
+        forge(tag, id, "x"),
+        forge(tag, id),
+        forge(tag, 5, time),
+        // What 0.0.1 issued, for one item and for several of one timestamp.
+        forge(tag, time, id),
+        forge(tag, time, id, "another"),
+        // Beyond what the date types of PostgreSQL and MySQL can hold.
+        forge(tag, id, 8.64e15),
+        forge(tag, id, -8.64e15),
+      ]) {
+        await expect(list(cursor)).rejects.toMatchObject({ code: "INVALID_CURSOR" });
+      }
+    });
+
+    test("takes a made-up cursor as a position, and only within the scope and the filters", async () => {
+      const scope: HelpdeskScope = { type: "organization", id: "made-up" };
+      const time = new Date("2026-01-01T00:00:00.000Z");
+      const mine = await ticketIn(scope, time);
+      const later = await ticketIn(scope, new Date(time.getTime() + 1000));
+      const foreign = await ticketIn({ type: "organization", id: "made-up-too" }, time);
+      const list = async (id: string, at: number, contactId?: string) => {
+        const cursor = btoa(encodeURIComponent(JSON.stringify(["createdAt:asc", id, at])));
+        const query = { limit: 10, sortBy: "createdAt", order: "asc", cursor } as const;
+        const page = await repo.tickets.list(scope, { ...query, ...(contactId && { contactId }) });
+        return page.items.map((ticket) => ticket.id);
+      };
+      // Another tenant's id and time are a position like any other.
+      for (const id of [foreign.id, later.id]) {
+        expect(await list(id, time.getTime() - 1)).toEqual([mine.id, later.id]);
+        expect(await list(id, time.getTime() - 1, foreign.contactId)).toEqual([]);
+        expect(await list(id, time.getTime() + 1)).toEqual([later.id]);
+        expect(await list(id, time.getTime() + 1000 + 1)).toEqual([]);
+      }
+      expect(await list(foreign.id, time.getTime())).not.toContain(foreign.id);
+    });
+
     test("lists messages by visibility", async () => {
       const ticket = await ticketIn(A);
       const conversation = await repo.conversations.create(A, {
@@ -241,7 +349,7 @@ export function repositoryContract(
     });
 
     describe("outbox", () => {
-      const append = (scope: HelpdeskScope, availableAt = new Date(0)) =>
+      const append = (scope: HelpdeskScope, availableAt = LONG_AGO) =>
         repo.outbox.append(scope, {
           event: { type: "ticket.closed", data: { ticketId: "t1" } },
           actor: { type: "agent", id: "u1" },
@@ -285,22 +393,29 @@ export function repositoryContract(
 
       test("a worker that lost its lease cannot fail the record", async () => {
         const stale = await append(A);
-        await repo.outbox.claim(stale, new Date(0));
+        await repo.outbox.claim(stale, LONG_AGO);
         await repo.outbox.fail(stale, { status: "dead", availableAt: new Date(), error: "late" });
         expect(await isDue(stale.event.id)).toBe(true);
       });
 
+      test("a delivery error is stored whatever its text", async () => {
+        const record = await append(A);
+        const error = `\u0000${"漢".repeat(2000)}`;
+        await repo.outbox.fail(record, { status: "dead", availableAt: LONG_AGO, error });
+        expect(await repo.outbox.retry(A, record.event.id, LONG_AGO)).toBe(true);
+      });
+
       test("dead records are listed and retried only within their scope", async () => {
         const record = await append(A);
-        await repo.outbox.fail(record, { status: "dead", availableAt: new Date(0), error: "x" });
+        await repo.outbox.fail(record, { status: "dead", availableAt: LONG_AGO, error: "x" });
         const { id } = record.event;
         const deadIn = async (scope: HelpdeskScope) =>
           (await repo.outbox.listDead(scope, { limit: 50 })).items.some((r) => r.event.id === id);
         expect(await isDue(id)).toBe(false);
         expect(await deadIn(A)).toBe(true);
         expect(await deadIn(B)).toBe(false);
-        expect(await repo.outbox.retry(B, id, new Date(0))).toBe(false);
-        expect(await repo.outbox.retry(A, id, new Date(0))).toBe(true);
+        expect(await repo.outbox.retry(B, id, LONG_AGO)).toBe(false);
+        expect(await repo.outbox.retry(A, id, LONG_AGO)).toBe(true);
         expect(await isDue(id)).toBe(true);
       });
     });

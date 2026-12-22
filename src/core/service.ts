@@ -101,13 +101,14 @@ export function createHelpdeskService(deps: ServiceDeps) {
     try {
       return await run();
     } catch (error) {
-      if (error instanceof HelpdeskError) throw error;
+      // Any error: the winner may have been followed by a change that now rejects this one.
       const winner = await replay();
       if (winner) return winner;
       throw error;
     }
   }
 
+  /** Whatever answers with a ticket, or with something read from one, needs `ticket:read`. */
   async function loadTicket(
     { scope, actor }: HelpdeskAccess,
     ticketId: string,
@@ -235,7 +236,11 @@ export function createHelpdeskService(deps: ServiceDeps) {
   return {
     async createTicket(access: HelpdeskAccess, input: CreateTicketInput): Promise<CreatedTicket> {
       const { scope, actor } = access;
-      if (actor.type === "agent") assertPermission(actor, "ticket:create");
+      if (actor.type === "agent") {
+        assertPermission(actor, "ticket:create");
+        // A repeated request returns the ticket as it is now.
+        assertPermission(actor, "ticket:read");
+      }
       // A token opens one ticket. It is not an identity that may create more.
       else if (actor.ticketId || actor.contactId !== input.contactId) {
         throw new HelpdeskError("HELPDESK_FORBIDDEN");
@@ -334,7 +339,7 @@ export function createHelpdeskService(deps: ServiceDeps) {
       },
     ): Promise<Ticket> {
       requireAgent(access.actor, "ticket:update");
-      const ticket = await loadTicket(access, input.ticketId, "ticket:update");
+      const ticket = await loadTicket(access, input.ticketId, "ticket:read");
       const { subject, status, priority } = input;
       return changeTicket(access, ticket, { subject, status, priority }, input.expectedVersion);
     },
@@ -349,7 +354,7 @@ export function createHelpdeskService(deps: ServiceDeps) {
       },
     ): Promise<Ticket> {
       requireAgent(access.actor, "ticket:assign");
-      const ticket = await loadTicket(access, input.ticketId, "ticket:assign");
+      const ticket = await loadTicket(access, input.ticketId, "ticket:read");
       const { assigneeId, teamId } = input;
       return changeTicket(access, ticket, { assigneeId, teamId }, input.expectedVersion);
     },
@@ -359,7 +364,7 @@ export function createHelpdeskService(deps: ServiceDeps) {
       input: { ticketId: string; channel: string },
     ): Promise<Conversation> {
       requireAgent(access.actor, "conversation:create");
-      const ticket = await loadTicket(access, input.ticketId, "conversation:create");
+      const ticket = await loadTicket(access, input.ticketId, "ticket:read");
       const now = new Date();
       return commit(access, now, async (tx, emit) => {
         const conversation = await tx.conversations.create(access.scope, {
@@ -403,6 +408,7 @@ export function createHelpdeskService(deps: ServiceDeps) {
         input.conversationId,
         visibility === "internal" ? "message:create-internal" : "message:create",
       );
+      if (actor.type === "agent") assertPermission(actor, "ticket:read");
       const dedupeKey = await toDedupeKey(`message:${conversation.id}`, access, idempotencyKey);
 
       return idempotent(

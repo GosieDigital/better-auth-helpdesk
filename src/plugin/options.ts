@@ -111,7 +111,7 @@ export function assertOptions(options: HelpdeskOptions, knownRole: (role: string
     }
   }
   if (outbox?.maxAttempts === 1 && outbox.dispatch !== "manual") {
-    fail("outbox.maxAttempts must be at least 2, because a crash uses up the inline attempt");
+    fail("outbox.maxAttempts must be at least 2 for inline dispatch");
   }
 }
 

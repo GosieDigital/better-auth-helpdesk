@@ -14,20 +14,21 @@ import {
   type Ticket,
 } from "../core/types.js";
 import type { OutboxRecord } from "../repositories/contract.js";
+import { isMalformedValue, SINGLE_LINE } from "../shared/ids.js";
 import { agentAccess, customerAccess, publicScope, submitterAccess } from "./access.js";
 import type { HelpdeskRuntime } from "./runtime.js";
 
-const id = z.string().min(1).max(128);
+const id = z.string().max(128).regex(SINGLE_LINE);
 // Both end up in mail headers, where a line break would start a new one.
-const singleLine = z
-  .string()
-  .trim()
-  .min(1)
-  .max(200)
-  .regex(/^\P{Cc}*$/u, "Must be a single line");
+const singleLine = z.string().trim().min(1).max(200).regex(SINGLE_LINE, "Must be a single line");
 const subject = singleLine;
 // 20k UTF-16 units stay under the 64 KiB of a MySQL TEXT column in the worst case.
-const body = z.string().trim().min(1).max(20_000);
+const body = z
+  .string()
+  // PostgreSQL cannot store NUL, and mail does contain it.
+  .overwrite((text) => text.replaceAll("\0", "").trim())
+  .min(1)
+  .max(20_000);
 const email = z.email().max(254);
 const name = singleLine;
 const channel = z.string().regex(/^[a-z0-9-]{1,32}$/);
@@ -52,6 +53,7 @@ const session = [sensitiveSessionMiddleware];
 const metadata = { noStore: true } as const;
 
 export function createEndpoints(runtimeFor: (context: AuthContext) => HelpdeskRuntime) {
+  const respond = createRespond(runtimeFor);
   type Session = Parameters<typeof agentAccess>[1];
   /** Shared shape of every agent endpoint: resolve access, run the operation, map errors. */
   const asAgent = <T>(
@@ -59,19 +61,17 @@ export function createEndpoints(runtimeFor: (context: AuthContext) => HelpdeskRu
     organizationId: string | undefined,
     run: (service: HelpdeskRuntime["service"], access: HelpdeskAccess) => Promise<T>,
   ) =>
-    respond(ctx, async () => {
-      const runtime = runtimeFor(ctx.context);
-      return run(runtime.service, await agentAccess(runtime, ctx.context.session, organizationId));
-    });
+    respond(ctx, async (runtime) =>
+      run(runtime.service, await agentAccess(runtime, ctx.context.session, organizationId)),
+    );
   const asCustomer = <T>(
     ctx: GenericEndpointContext,
     organizationId: string | undefined,
     run: (service: HelpdeskRuntime["service"], access: HelpdeskAccess) => Promise<T>,
   ) =>
-    respond(ctx, async () => {
-      const runtime = runtimeFor(ctx.context);
-      return run(runtime.service, await customerAccess(runtime, ctx, organizationId));
-    });
+    respond(ctx, async (runtime) =>
+      run(runtime.service, await customerAccess(runtime, ctx, organizationId)),
+    );
 
   return {
     // ---- Agents: a Better Auth session with a helpdesk role ----
@@ -365,8 +365,7 @@ export function createEndpoints(runtimeFor: (context: AuthContext) => HelpdeskRu
       },
       async (ctx) =>
         ctx.json(
-          await respond(ctx, async () => {
-            const runtime = runtimeFor(ctx.context);
+          await respond(ctx, async (runtime) => {
             const { access, contact, anonymous } = await submitterAccess(runtime, ctx, ctx.body);
             const created = await runtime.service.createTicket(access, {
               contactId: contact.id,
@@ -434,9 +433,7 @@ export function createEndpoints(runtimeFor: (context: AuthContext) => HelpdeskRu
       async (ctx) =>
         ctx.json(
           await asCustomer(ctx, ctx.body.organizationId, async (service, access) => {
-            const { conversationId, body, idempotencyKey } = ctx.body;
-            const input = { conversationId, body, idempotencyKey };
-            const { message, ticket } = await service.sendMessage(access, input);
+            const { message, ticket } = await service.sendMessage(access, ctx.body);
             return { message: toCustomerMessage(message), ticket: toCustomerTicket(ticket) };
           }),
         ),
@@ -478,8 +475,7 @@ export function createEndpoints(runtimeFor: (context: AuthContext) => HelpdeskRu
       },
       async (ctx) =>
         ctx.json(
-          await respond(ctx, async () => {
-            const runtime = runtimeFor(ctx.context);
+          await respond(ctx, async (runtime) => {
             const { organizationId, email, name, ...input } = ctx.body;
             const scope = await publicScope(runtime, organizationId);
             const { contact } = await runtime.repository.contacts.findOrCreate(
@@ -507,8 +503,7 @@ export function createEndpoints(runtimeFor: (context: AuthContext) => HelpdeskRu
       },
       async (ctx) =>
         ctx.json(
-          await respond(ctx, async () => {
-            const runtime = runtimeFor(ctx.context);
+          await respond(ctx, async (runtime) => {
             const { organizationId, ...input } = ctx.body;
             const scope = await publicScope(runtime, organizationId);
             const conversation = await runtime.repository.conversations.findById(
@@ -529,8 +524,7 @@ export function createEndpoints(runtimeFor: (context: AuthContext) => HelpdeskRu
       { method: "POST", body: z.object({ ...tenant, ticketId: id }) },
       async (ctx) =>
         ctx.json(
-          await respond(ctx, async () => {
-            const runtime = runtimeFor(ctx.context);
+          await respond(ctx, async (runtime) => {
             const scope = await publicScope(runtime, ctx.body.organizationId);
             return {
               accessToken: await runtime.service.issueAccessToken(scope, ctx.body.ticketId),
@@ -544,8 +538,7 @@ export function createEndpoints(runtimeFor: (context: AuthContext) => HelpdeskRu
       { method: "POST", body: z.object({ ...tenant, ticketId: id }) },
       async (ctx) =>
         ctx.json(
-          await respond(ctx, async () => {
-            const runtime = runtimeFor(ctx.context);
+          await respond(ctx, async (runtime) => {
             const scope = await publicScope(runtime, ctx.body.organizationId);
             await runtime.service.revokeAccessTokens(scope, ctx.body.ticketId);
             return { success: true };
@@ -560,9 +553,7 @@ export function createEndpoints(runtimeFor: (context: AuthContext) => HelpdeskRu
         body: z.object({ limit: z.number().int().min(1).max(1000).default(100) }).prefault({}),
       },
       async (ctx) =>
-        ctx.json(
-          await respond(ctx, () => runtimeFor(ctx.context).dispatcher.sweep(ctx.body.limit)),
-        ),
+        ctx.json(await respond(ctx, ({ dispatcher }) => dispatcher.sweep(ctx.body.limit))),
     ),
 
     /** Permanently deletes an organization's helpdesk. Call it after deleting the organization. */
@@ -570,8 +561,7 @@ export function createEndpoints(runtimeFor: (context: AuthContext) => HelpdeskRu
       { method: "POST", body: z.object({ organizationId: id }) },
       async (ctx) =>
         ctx.json(
-          await respond(ctx, async () => {
-            const { repository } = runtimeFor(ctx.context);
+          await respond(ctx, async ({ repository }) => {
             const scope = { type: "organization", id: ctx.body.organizationId } as const;
             await repository.transaction((tx) => tx.purge(scope));
             return { success: true };
@@ -585,31 +575,36 @@ export function createEndpoints(runtimeFor: (context: AuthContext) => HelpdeskRu
  * Runs an operation and turns domain errors into Better Auth errors. Everything else
  * becomes an opaque 500.
  */
-async function respond<T>(
-  { context }: { context: AuthContext },
-  run: () => Promise<T>,
-): Promise<T> {
-  // Our own transaction could not join the host's: SQLite would wait for itself forever, and
-  // elsewhere the ticket would survive the host's rollback.
-  // A different adapter that can still open transactions belongs to another auth instance.
-  const current = await getCurrentAdapter(context.adapter);
-  if (
-    current !== context.adapter &&
-    typeof current.options?.adapterConfig.transaction !== "function"
-  ) {
-    throw new Error(
-      "[helpdesk] Called inside a Better Auth transaction. Call it afterwards, for example from an `after` database hook.",
-    );
-  }
-  try {
-    return await run();
-  } catch (error) {
-    if (error instanceof HelpdeskError) {
-      throw APIError.from(error.status, { code: error.code, message: error.message });
+const createRespond =
+  (runtimeFor: (context: AuthContext) => HelpdeskRuntime) =>
+  async <T>(
+    { context }: { context: AuthContext },
+    run: (runtime: HelpdeskRuntime) => Promise<T>,
+  ): Promise<T> => {
+    // Our own transaction could not join the host's: SQLite would wait for itself forever, and
+    // elsewhere the ticket would survive the host's rollback.
+    // A different adapter that can still open transactions belongs to another auth instance.
+    const current = await getCurrentAdapter(context.adapter);
+    if (
+      current !== context.adapter &&
+      typeof current.options?.adapterConfig.transaction !== "function"
+    ) {
+      throw new Error(
+        "[helpdesk] Called inside a Better Auth transaction. Use an `after` database hook.",
+      );
     }
-    throw error;
-  }
-}
+    const runtime = runtimeFor(context);
+    try {
+      return await run(runtime);
+    } catch (error) {
+      if (error instanceof HelpdeskError) {
+        throw APIError.from(error.status, { code: error.code, message: error.message });
+      }
+      if (!isMalformedValue(error)) throw error;
+      runtime.logError("Malformed id", error);
+      throw APIError.from("BAD_REQUEST", { code: "VALIDATION_ERROR", message: "Invalid id" });
+    }
+  };
 
 type Defined<T> = { [K in keyof T]: Exclude<T[K], undefined> };
 const definedOnly = <T extends object>(value: T) =>

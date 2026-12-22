@@ -43,5 +43,5 @@ adapter. Any number of processes can run it.
 | [0002](DECISIONS/0002-own-permission-system.md)       | A permission system separate from organization access control |
 | [0003](DECISIONS/0003-customers-are-contacts.md)      | Customers are contacts; visitors get one-ticket tokens        |
 | [0004](DECISIONS/0004-transactions-and-outbox.md)     | Adapter transactions and an outbox                            |
-| [0005](DECISIONS/0005-cursor-without-nested-where.md) | Cursors that remember ids                                     |
+| [0005](DECISIONS/0005-cursor-without-nested-where.md) | Cursors without a nested where                                |
 | [0006](DECISIONS/0006-dependencies-and-esm.md)        | zod as a regular dependency, ESM only                         |

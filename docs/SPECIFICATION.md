@@ -27,26 +27,26 @@ receiving, live chat, attachments, macros, automations, SLAs, search, analytics 
 
 ## Acceptance criteria
 
-Each is proved by the named test file. "contract" is `tests/repository-contract.ts`, which runs on SQLite
-(random and serial ids) and PostgreSQL.
+Each is proved by the named test file. "contract" is `tests/repository-contract.ts` and "integration" is
+`tests/integration-suite.ts`. Both run on SQLite, PostgreSQL and MySQL, and through Drizzle and Prisma.
 
-| Criterion                                                                               | Proof                                              |
-| --------------------------------------------------------------------------------------- | -------------------------------------------------- |
-| The package builds, imports and initializes from its tarball on Node.js                 | `scripts/package-smoke.sh`                         |
-| Public types resolve without hoisting, in NodeNext and bundler resolution               | `tests/package/types.ts`                           |
-| Single-tenant mode works without the organization plugin and creates none of its tables | `single-tenant.test.ts`                            |
-| Organization mode needs the plugin, says so clearly, and adds no duplicate tables       | `organization.test.ts`                             |
-| Cross-tenant reads and writes are rejected in every agent operation                     | `organization.test.ts`, contract                   |
-| Client-supplied organization ids grant nothing and reveal nothing                       | `organization.test.ts`                             |
-| Operations without session, role or permission are rejected                             | `single-tenant.test.ts`                            |
-| Customers work without an account; a token opens one ticket only                        | `customers.test.ts`                                |
-| Internal notes and internal fields never reach customers                                | `customers.test.ts`                                |
-| Before hooks reject, and nothing is written                                             | `single-tenant.test.ts`                            |
-| After hooks cannot affect committed results; failures retry, then die visibly           | `events.test.ts`                                   |
-| Data and events are stored atomically where the adapter has transactions                | `events.test.ts`, contract                         |
-| Concurrent writers do not overwrite each other                                          | `single-tenant.test.ts`, contract                  |
-| Idempotent requests create one record, also when they race                              | `single-tenant.test.ts`, `postgres.integration.ts` |
-| Every supported Better Auth version passes the whole suite                              | `scripts/compat.sh`                                |
+| Criterion                                                                               | Proof                                |
+| --------------------------------------------------------------------------------------- | ------------------------------------ |
+| The package builds, imports and initializes from its tarball on Node.js                 | `scripts/package-smoke.sh`           |
+| Public types resolve without hoisting, in NodeNext and bundler resolution               | `tests/package/types.ts`             |
+| Single-tenant mode works without the organization plugin and creates none of its tables | `single-tenant.test.ts`              |
+| Organization mode needs the plugin, says so clearly, and adds no duplicate tables       | `organization.test.ts`               |
+| Cross-tenant reads and writes are rejected in every agent operation                     | `organization.test.ts`, contract     |
+| Client-supplied organization ids grant nothing and reveal nothing                       | `organization.test.ts`               |
+| Operations without session, role or permission are rejected                             | `single-tenant.test.ts`              |
+| Customers work without an account; a token opens one ticket only                        | `customers.test.ts`                  |
+| Internal notes and internal fields never reach customers                                | `customers.test.ts`                  |
+| Before hooks reject, and nothing is written                                             | `single-tenant.test.ts`              |
+| After hooks cannot affect committed results; failures retry, then die visibly           | `events.test.ts`                     |
+| Data and events are stored atomically where the adapter has transactions                | `events.test.ts`, contract           |
+| Concurrent writers do not overwrite each other                                          | `single-tenant.test.ts`, contract    |
+| Idempotent requests create one record, also when they race                              | `single-tenant.test.ts`, integration |
+| Every supported Better Auth version passes the whole suite (three of them in CI)        | `scripts/compat.sh`                  |
 
 ## Implementation tasks
 
