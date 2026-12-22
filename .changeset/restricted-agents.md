@@ -4,7 +4,7 @@
 
 Restricted agents, ticket numbers, and contacts that can be corrected, merged, exported and deleted. Better Auth's `admin()` plugin is not needed for any of it.
 
-**This version needs a database migration, although its number looks like a patch.** Back up, run `npx auth@latest migrate` (or `generate` and your ORM's migration) **before** you deploy, then number your existing tickets once with `auth.api.numberHelpdeskTickets()`. No instance of 0.0.2 may still be running when you start to merge or delete contacts. [Step by step, and how to go back](https://github.com/GosieDigital/better-auth-helpdesk/blob/main/docs/UPGRADING.md)
+**This version needs a database migration, although its number looks like a patch.** Back up, run `npx auth@latest migrate` (or `generate` and your ORM's migration) **before** you deploy, then number your existing tickets once with `auth.api.numberHelpdeskTickets()`. Once you have merged or deleted a contact, 0.0.2 must not run on this database any more. [Step by step, and how to go back](https://github.com/GosieDigital/better-auth-helpdesk/blob/main/docs/UPGRADING.md)
 
 **Check your custom roles**
 
@@ -28,6 +28,8 @@ Customers still cannot link tickets that they filed as visitors to an account. [
 - An idempotent repeat shows its first result only to somebody who may still see the ticket.
 - When Better Auth deletes a user, the plugin removes that id from tickets, messages and contacts itself. On MySQL it stayed there before, because Better Auth creates no foreign keys.
 - An access token can no longer be issued for a contact that was merged or deleted.
+- A mail that is ingested again gets a new access token only while the ticket still belongs to that address.
+- The outbox no longer stores the messages of your hooks' errors, which could name a person after they were deleted. [Clear the old ones once](https://github.com/GosieDigital/better-auth-helpdesk/blob/main/docs/SECURITY.md#deleting-personal-data)
 
 **Fixed**
 

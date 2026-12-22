@@ -74,6 +74,16 @@ Add or replace roles:
 helpdesk({ roles: { trainee: ["ticket:read", "conversation:read"] } });
 ```
 
+**List what a role may do, not what it may not.** `HELPDESK_PERMISSIONS` grows with new versions, and a role made by leaving
+something out of it grows too. Since 0.0.3 this role can merge, erase and export contacts:
+
+```ts
+// Do not do this.
+helpdesk({ roles: { lead: HELPDESK_PERMISSIONS.filter((p) => p !== "helpdesk:admin") } });
+```
+
+`agent.me` returns the `permissions` of the signed-in agent, if you want to check yours.
+
 A role you define under a built-in name replaces the built-in one. If you defined your own before 0.0.3, see
 [UPGRADING.md](UPGRADING.md).
 
@@ -103,6 +113,8 @@ helpdesk({
   else writes to you.
 - **They can assign** to any agent or team, and lose sight of the ticket that way. Leave out `ticket:assign` if only
   others should hand out work.
+- **A contact can hint at activity:** if a signed-in customer changed their name or address, their contact follows when they
+  next file a ticket, whoever may see that ticket. Gaps between ticket numbers show that there are others.
 - Events and hooks run on your server and are not restricted.
 
 ## Customers

@@ -12,8 +12,9 @@ PostgreSQL and MySQL, and Prisma on PostgreSQL.
 - **Custom roles:** a role with `conversation:read` and no `ticket:read` can no longer open conversations. Add
   `ticket:read`, or one of the new [narrower permissions](PERMISSIONS.md#restricted-agents).
 - **A role built from `HELPDESK_PERMISSIONS`,** for example `HELPDESK_PERMISSIONS.filter((p) => p !== "helpdesk:admin")`,
-  gets all eight new permissions, and so may merge, delete and export contacts. List its permissions instead.
-- **The built-in `agent`** gets `contact:update`. Define your own `agent` role if yours must not correct contacts.
+  gets all eight new permissions, and so may merge, delete and export contacts. The same goes for a role made from
+  `DEFAULT_ROLES.admin`. List its permissions instead.
+- **The built-in `agent`** gets `contact:update`, and so does a role made from `DEFAULT_ROLES.agent`. Define your own `agent` role if yours must not correct contacts.
 - **A custom role called `restricted`** keeps your definition. It replaces the new built-in one.
 - **A custom repository** has to implement the new methods. The plugin refuses to start and names the first missing one.
   See [PROVIDER-CONTRACTS.md](PROVIDER-CONTRACTS.md#what-changed-in-003).
@@ -45,16 +46,22 @@ PostgreSQL and MySQL, and Prisma on PostgreSQL.
 5. **Only then** merge or delete contacts. `admin` may do both from the start, so tell your admins to wait.
    If your mail provider delivers mails again, also wait until it has given up on those from before the upgrade. A mail
    that 0.0.2 filed is only recognized while its contact has the same address, and would become a second ticket.
+6. **Clear old error messages** in the outbox if you delete people for privacy reasons. See
+   [SECURITY.md](SECURITY.md#deleting-personal-data).
 
-**No instance of 0.0.2 may write while contacts are merged or deleted.** It does not lock the contact before it files a
-ticket, so the ticket could stay with the merged contact, where its customer does not find it.
+**After the first merge or deletion, no instance of 0.0.2 may write any more,** neither at that moment nor later. It does
+not know that a contact was merged or anonymized, and still files tickets for it. Such a ticket stays with the merged
+contact: its customer does not find it, and an export of the contact it was merged into does not contain it. Erasing that
+contact does delete it.
 
 ### Going back to 0.0.2
 
 Leave the new columns and the table where they are; 0.0.2 ignores them. After that:
 
 - Agents with the role `restricted` have no access, because 0.0.2 does not know the role.
-- It shows merged and anonymized contacts like any other. The tickets stay where the merge put them.
+- It shows merged and anonymized contacts like any other, and lets agents file tickets for them. **If you have merged or
+  deleted contacts already, going back is only safe with your backup,** or if nobody files for those contacts.
+  The tickets stay where the merge put them.
 - Merging, anonymizing and erasing cannot be undone. Only your backup has the earlier state.
 - New tickets get no number. Run step 4 again after the next upgrade.
 

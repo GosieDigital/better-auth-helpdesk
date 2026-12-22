@@ -5,7 +5,7 @@ These are helpdesk hooks. Better Auth's own `hooks` and `databaseHooks` keep wor
 ## Before hooks: reject an operation
 
 `beforeTicketCreate`, `beforeTicketUpdate` (also for assignment), `beforeMessageSend`, `beforeContactMerge`,
-`beforeContactDelete` (the place for a legal hold).
+`beforeContactDelete` (the place for a legal hold; `mergedContacts` are deleted with the contact).
 
 ```ts
 import { HelpdeskError, helpdesk } from "@gosiedigital/better-auth-helpdesk";
@@ -97,4 +97,4 @@ With `outbox: { dispatch: "manual" }` every delivery happens in the sweep, which
 requests on platforms without background tasks.
 
 Agents with `helpdesk:admin` can list dead events (`/helpdesk/event/list-dead`) and retry them
-(`/helpdesk/event/retry`). The error text is in the `lastError` column and your log, not in the response.
+(`/helpdesk/event/retry`). The error is in your log. The `lastError` column only has its name and code, because a message may name a person.

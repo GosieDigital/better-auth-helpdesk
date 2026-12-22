@@ -41,6 +41,8 @@ public issue.
 - An access token has 256 random bits, is stored as a SHA-256 hash, expires after 30 days by default, and can
   be revoked per ticket. It travels in the `x-helpdesk-token` header. The client plugin sends it to customer
   endpoints only.
+- A mail that is ingested again with `issueAccessToken` gets a new token, also after you revoked the first one, but only
+  while the ticket still belongs to that address.
 - Whoever has the token has the ticket. Treat links that contain one like passwords.
 - A visitor's address is a claim. It is stored with `emailVerified: false` and never joined to an account by itself.
   Show agents that flag. The name is a claim too: the first one given for an address stays.
@@ -61,6 +63,11 @@ public issue.
 - **What neither can reach:** backups, your database's and your application's logs, and whatever your hooks, realtime
   provider and mail server have copied. Use `afterContactDelete` for your own copies.
 - Undelivered events stay in the outbox until they are delivered. They hold ids, no names and no text.
+  Before 0.0.3 the `lastError` column also held the messages of your hooks' errors, which may name somebody. Clear those
+  once: `UPDATE helpdeskOutbox SET lastError = NULL`, with the names of your tables.
+- After `anonymize`, a ticket that came by mail keeps a hash of the address together with the mail's `idempotencyKey`, so
+  that a repeated mail is recognized. Whoever has the database and that key can test whether an address is the one.
+  `erase` removes it.
 - Both need real transactions and refuse with `TRANSACTIONS_REQUIRED` otherwise.
 - The user account is Better Auth's. Deleting it does not delete the contact, only the reference. Do both, contact first.
 - An export has what the helpdesk knows about the contact, a page of tickets at a time. Agents' ids are left out. Their
