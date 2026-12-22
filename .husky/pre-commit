@@ -1,0 +1,2 @@
+# Checks and formats staged files only. Rules: .lintstagedrc.json
+bunx lint-staged

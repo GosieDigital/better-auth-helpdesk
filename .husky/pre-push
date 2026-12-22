@@ -1,0 +1,18 @@
+# Types and tests by default. Lint ran at commit time; the build, the size budget and the
+# slower suites run in CI. Choose per push, or export it in your shell:
+#   PRE_PUSH=full git push    everything `bun run check` covers
+#   PRE_PUSH=off git push     nothing
+
+# Git lists what is being pushed on stdin. Deleting a branch pushes no code.
+deletes_only=yes
+while read -r _ local_sha _; do
+  case "$local_sha" in *[!0]*) deletes_only=no ;; esac
+done
+[ "$deletes_only" = no ] || exit 0
+
+case "${PRE_PUSH:-fast}" in
+  fast) bun run typecheck && bun run test ;;
+  full) bun run check ;;
+  off) echo "pre-push checks skipped (PRE_PUSH=off)" ;;
+  *) echo "PRE_PUSH must be fast, full or off, not \"$PRE_PUSH\"" >&2; exit 1 ;;
+esac

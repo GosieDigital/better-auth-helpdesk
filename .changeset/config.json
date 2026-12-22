@@ -1,0 +1,9 @@
+{
+  "$schema": "../node_modules/@changesets/config/schema.json",
+  "changelog": "@changesets/cli/changelog",
+  "format": false,
+  "commit": false,
+  "access": "public",
+  "baseBranch": "main",
+  "changedFilePatterns": ["src/**"]
+}

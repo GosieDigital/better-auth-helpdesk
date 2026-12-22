@@ -2,6 +2,7 @@ node_modules/
 dist/
 *.tgz
 *.tsbuildinfo
+coverage/
 .env
 .env.*
 !.env.example
