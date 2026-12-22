@@ -6,7 +6,7 @@
 
 |                     | ESM      | Minified | Gzip     | Budget   |
 | ------------------- | -------- | -------- | -------- | -------- |
-| `index.js` (server) | 64.4 KiB | 37.1 KiB | 11.1 KiB | 11.2 KiB |
+| `index.js` (server) | 64.4 KiB | 37.0 KiB | 11.1 KiB | 11.2 KiB |
 | `client.js`         | 1.1 KiB  | 0.8 KiB  | 0.3 KiB  | 0.7 KiB  |
 
 Type declarations: 120.1 KiB. No CommonJS output ([why](DECISIONS/0006-dependencies-and-esm.md)).

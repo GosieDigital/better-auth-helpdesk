@@ -21,8 +21,9 @@ Better Auth's `adapter.transaction()` always exists, but on some setups it only 
 the other. The plugin reads which one it is, exposes it as `repository.capabilities.transactions`, logs a
 warning at startup if there are none, and refuses to start if you set `requireTransactions: true`.
 
-"Tested" means the whole repository contract plus races between concurrent requests, on the versions given in
-[COMPATIBILITY.md](COMPATIBILITY.md), in every CI run.
+"Tested" means that CI runs the whole repository contract and races between concurrent requests, with one Better
+Auth version and the database versions listed in [COMPATIBILITY.md](COMPATIBILITY.md#databases). "Not tested"
+means nobody has checked: it may work. "Not supported" means we know of a defect.
 
 | Setup                                            | Transactions                      | Status                                                                               |
 | ------------------------------------------------ | --------------------------------- | ------------------------------------------------------------------------------------ |
@@ -77,7 +78,9 @@ not every setup keeps that promise.
 
 ## Moving from 0.0.1 to 0.0.2
 
-No table, column or index changes, so there is nothing to migrate.
+No table, column or index changes, so the database needs no migration. Two things outside it may need attention:
+[custom roles without `ticket:read`](PERMISSIONS.md#upgrading-custom-roles-from-001), and clients that keep a
+cursor across the upgrade, which have to load the first page again.
 
 ## Limits
 

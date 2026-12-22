@@ -46,7 +46,7 @@ Each is proved by the named test file. "contract" is `tests/repository-contract.
 | Data and events are stored atomically where the adapter has transactions                | `events.test.ts`, contract           |
 | Concurrent writers do not overwrite each other                                          | `single-tenant.test.ts`, contract    |
 | Idempotent requests create one record, also when they race                              | `single-tenant.test.ts`, integration |
-| Every supported Better Auth version passes the whole suite                              | `scripts/compat.sh`                  |
+| Every supported Better Auth version passes the whole suite (three of them in CI)        | `scripts/compat.sh`                  |
 
 ## Implementation tasks
 
