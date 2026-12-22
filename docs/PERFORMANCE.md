@@ -4,18 +4,21 @@
 
 `bun run size`, which also fails the build when the gzip budget is exceeded.
 
-| | ESM | Minified | Gzip | Budget |
-|---|---|---|---|---|
-| `index.js` (server) | 59.8 KiB | 34.7 KiB | 10.2 KiB | 10.7 KiB |
-| `client.js` | 1.1 KiB | 0.8 KiB | 0.3 KiB | 0.7 KiB |
+|                     | ESM      | Minified | Gzip     | Budget   |
+| ------------------- | -------- | -------- | -------- | -------- |
+| `index.js` (server) | 63.0 KiB | 36.4 KiB | 10.8 KiB | 11.2 KiB |
+| `client.js`         | 1.1 KiB  | 0.8 KiB  | 0.3 KiB  | 0.7 KiB  |
 
-Type declarations: 116.2 KiB. No CommonJS output ([why](DECISIONS/0006-dependencies-and-esm.md)).
+Type declarations: 119.5 KiB. No CommonJS output ([why](DECISIONS/0006-dependencies-and-esm.md)).
 
-| | Count |
-|---|---|
-| Runtime dependencies | 1 (`zod`) |
-| Transitive runtime dependencies | 0 (`zod` has none) |
+|                                                       | Count                                                  |
+| ----------------------------------------------------- | ------------------------------------------------------ |
+| Runtime dependencies                                  | 1 (`zod`)                                              |
+| Transitive runtime dependencies                       | 0 (`zod` has none)                                     |
 | Packages added to an application that has Better Auth | 1, this one: `zod` and `better-call` are already there |
+
+The server budget was raised once, from 11,000 to 11,500 bytes, for the checks added after the security and
+correctness reviews.
 
 A build takes about 0.3 seconds.
 
@@ -24,17 +27,17 @@ A build takes about 0.3 seconds.
 `bun run bench`: Bun 1.5.0, Linux x64 cloud VM, in-memory SQLite. These are baselines for comparing changes on
 one machine, not promises. Your database's network latency will dominate all of them.
 
-| Operation | Median |
-|---|---|
-| scope key | 0.05 µs |
-| permission check, one role | 0.06 µs |
-| permission check, two roles | 0.33 µs |
-| find ticket: bare adapter | 55 µs |
-| find ticket: repository | 51 µs |
-| getSession (reference) | 449 µs |
-| get ticket: whole endpoint | 580 µs |
-| update ticket: no hooks | 1532 µs |
-| update ticket: before and after hook | 1702 µs |
+| Operation                            | Median  |
+| ------------------------------------ | ------- |
+| scope key                            | 0.05 µs |
+| permission check, one role           | 0.06 µs |
+| permission check, two roles          | 0.29 µs |
+| find ticket: bare adapter            | 39 µs   |
+| find ticket: repository              | 38 µs   |
+| getSession (reference)               | 252 µs  |
+| get ticket: whole endpoint           | 505 µs  |
+| update ticket: no hooks              | 1621 µs |
+| update ticket: before and after hook | 1465 µs |
 
 What the numbers say:
 

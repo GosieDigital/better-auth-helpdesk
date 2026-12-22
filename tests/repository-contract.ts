@@ -118,7 +118,7 @@ export function repositoryContract(
       expect(await repo.tickets.update(A, ticket.id, { subject: "x" }, { version: 9 })).toBeNull();
       await repo.tickets.update(A, ticket.id, { status: "closed" });
       expect(
-        await repo.tickets.update(A, ticket.id, { subject: "x" }, { notStatus: "closed" }),
+        await repo.tickets.update(A, ticket.id, { subject: "x" }, { status: "open" }),
       ).toBeNull();
       expect((await repo.tickets.findById(A, ticket.id))?.subject).toBe(ticket.subject);
     });

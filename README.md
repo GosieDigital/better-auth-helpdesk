@@ -11,7 +11,7 @@ the UI, or none.
 - **Customers need no account.** A visitor gets a token that opens their ticket and nothing else.
 - **Single or multi-tenant.** One helpdesk for your app, or one per Better Auth organization.
 - **Hooks that do not lose events.** After hooks run from an outbox, with retries.
-- **Small.** About 10.2 KiB gzipped on the server, 0.3 KiB on the client; `zod` is the only dependency.
+- **Small.** About 10.8 KiB gzipped on the server, 0.3 KiB on the client; `zod` is the only dependency.
 
 ## Install
 
@@ -133,27 +133,27 @@ organizations accept no customer tickets, because only you know which of them sh
 
 Every operation exists as `auth.api.<name>()` on the server and `authClient.helpdesk.<path>()` on the client.
 
-| Agents | Server | Client |
-|---|---|---|
-| Own permissions | `getHelpdeskAgent` | `agent.me` |
-| Tickets | `createHelpdeskTicket`, `getHelpdeskTicket`, `listHelpdeskTickets`, `updateHelpdeskTicket`, `assignHelpdeskTicket` | `ticket.create`, `.get`, `.list`, `.update`, `.assign` |
-| Conversations | `createHelpdeskConversation`, `listHelpdeskConversations` | `conversation.create`, `.list` |
-| Messages | `sendHelpdeskMessage`, `listHelpdeskMessages` | `message.send`, `.list` |
-| Contacts | `createHelpdeskContact`, `getHelpdeskContact`, `listHelpdeskContacts` | `contact.create`, `.get`, `.list` |
-| Failed events | `listHelpdeskDeadEvents`, `retryHelpdeskEvent` | `event.listDead`, `.retry` |
+| Agents          | Server                                                                                                             | Client                                                 |
+| --------------- | ------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------ |
+| Own permissions | `getHelpdeskAgent`                                                                                                 | `agent.me`                                             |
+| Tickets         | `createHelpdeskTicket`, `getHelpdeskTicket`, `listHelpdeskTickets`, `updateHelpdeskTicket`, `assignHelpdeskTicket` | `ticket.create`, `.get`, `.list`, `.update`, `.assign` |
+| Conversations   | `createHelpdeskConversation`, `listHelpdeskConversations`                                                          | `conversation.create`, `.list`                         |
+| Messages        | `sendHelpdeskMessage`, `listHelpdeskMessages`                                                                      | `message.send`, `.list`                                |
+| Contacts        | `createHelpdeskContact`, `getHelpdeskContact`, `listHelpdeskContacts`                                              | `contact.create`, `.get`, `.list`                      |
+| Failed events   | `listHelpdeskDeadEvents`, `retryHelpdeskEvent`                                                                     | `event.listDead`, `.retry`                             |
 
-| Customers | Server | Client |
-|---|---|---|
-| Tickets | `createHelpdeskCustomerTicket`, `getHelpdeskCustomerTicket`, `listHelpdeskCustomerTickets` | `customer.ticket.create`, `.get`, `.list` |
-| Conversations | `listHelpdeskCustomerConversations` | `customer.conversation.list` |
-| Messages | `sendHelpdeskCustomerMessage`, `listHelpdeskCustomerMessages` | `customer.message.send`, `.list` |
+| Customers     | Server                                                                                     | Client                                    |
+| ------------- | ------------------------------------------------------------------------------------------ | ----------------------------------------- |
+| Tickets       | `createHelpdeskCustomerTicket`, `getHelpdeskCustomerTicket`, `listHelpdeskCustomerTickets` | `customer.ticket.create`, `.get`, `.list` |
+| Conversations | `listHelpdeskCustomerConversations`                                                        | `customer.conversation.list`              |
+| Messages      | `sendHelpdeskCustomerMessage`, `listHelpdeskCustomerMessages`                              | `customer.message.send`, `.list`          |
 
-| Server only | |
-|---|---|
-| `ingestHelpdeskTicket`, `ingestHelpdeskMessage` | File what arrived elsewhere, such as an email |
-| `issueHelpdeskAccessToken`, `revokeHelpdeskAccessTokens` | Tokens for links in your notifications |
-| `sweepHelpdeskOutbox` | Deliver due events |
-| `purgeHelpdeskOrganization` | Delete a deleted organization's helpdesk |
+| Server only                                              |                                               |
+| -------------------------------------------------------- | --------------------------------------------- |
+| `ingestHelpdeskTicket`, `ingestHelpdeskMessage`          | File what arrived elsewhere, such as an email |
+| `issueHelpdeskAccessToken`, `revokeHelpdeskAccessTokens` | Tokens for links in your notifications        |
+| `sweepHelpdeskOutbox`                                    | Deliver due events                            |
+| `purgeHelpdeskOrganization`                              | Delete a deleted organization's helpdesk      |
 
 Lists return `{ items, nextCursor }`; pass `nextCursor` back as `cursor`. All options are documented in
 [`HelpdeskOptions`](src/plugin/options.ts).

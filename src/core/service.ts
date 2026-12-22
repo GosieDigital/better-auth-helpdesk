@@ -17,6 +17,7 @@ import type {
   PageRequest,
   Ticket,
   TicketPriority,
+  TicketStatus,
 } from "./types.js";
 
 /** Answers questions about Better Auth users and teams for the domain. */
@@ -31,6 +32,8 @@ interface ServiceDeps {
   hooks: HelpdeskBeforeHooks;
   directory: AgentDirectory;
   accessTokenTtlSeconds: number;
+  /** Recognizes the auth library's own error, which a before hook may throw to reject. */
+  isAuthError: (error: unknown) => boolean;
   logError: (message: string, error: unknown) => void;
 }
 
@@ -80,7 +83,7 @@ export function createHelpdeskService(deps: ServiceDeps) {
     try {
       await run();
     } catch (error) {
-      if (isRejection(error)) throw error;
+      if (error instanceof HelpdeskError || deps.isAuthError(error)) throw error;
       deps.logError("A before hook failed", error);
       throw new HelpdeskError("HOOK_FAILED", undefined, { cause: error });
     }
@@ -232,8 +235,9 @@ export function createHelpdeskService(deps: ServiceDeps) {
           const { items } = await repository.conversations.listByTicket(scope, ticket.id, {
             limit: 1,
           });
+          const message = await repository.messages.findByDedupeKey(scope, dedupeKey);
           // Only possible when the adapter has no transactions and the first request died.
-          if (!items[0]) throw new HelpdeskError("IDEMPOTENCY_CONFLICT");
+          if (!items[0] || !message) throw new HelpdeskError("IDEMPOTENCY_CONFLICT");
           return {
             ticket,
             conversation: items[0],
@@ -280,7 +284,8 @@ export function createHelpdeskService(deps: ServiceDeps) {
               visibility: "public",
               body,
               createdAt: now,
-              dedupeKey: crypto.randomUUID(),
+              // The last row a ticket needs. Finding it proves the ticket is complete.
+              dedupeKey,
             });
             const accessToken = input.issueAccessToken
               ? await issueToken(tx, scope, ticket, now)
@@ -396,8 +401,8 @@ export function createHelpdeskService(deps: ServiceDeps) {
         },
         async () => {
           // Internal notes may still be added to a closed ticket.
-          const guard = visibility === "public" ? { notStatus: "closed" as const } : undefined;
-          if (guard && ticket.status === "closed") throw new HelpdeskError("TICKET_CLOSED");
+          const isPublic = visibility === "public";
+          if (isPublic && ticket.status === "closed") throw new HelpdeskError("TICKET_CLOSED");
           await runBefore(() =>
             hooks.beforeMessageSend?.({
               scope,
@@ -406,31 +411,49 @@ export function createHelpdeskService(deps: ServiceDeps) {
               input: Object.freeze({ conversationId: conversation.id, body, visibility }),
             }),
           );
-          const now = new Date();
-          return commit(access, now, async (tx, emit) => {
-            const reopens = actor.type === "customer" && ticket.status !== "open";
-            // The ticket first: it re-checks "not closed" atomically before anything is written.
-            const updated = await tx.tickets.update(
-              scope,
-              ticket.id,
-              { updatedAt: now, ...(actor.type === "customer" && { status: "open" }) },
-              guard,
-            );
-            if (!updated) throw new HelpdeskError("TICKET_CLOSED");
-            const message = await tx.messages.create(scope, {
-              ...authorOf(actor),
-              conversationId: conversation.id,
-              visibility,
-              body,
-              createdAt: now,
-              dedupeKey,
+          const attempt = async (status: TicketStatus) => {
+            const now = new Date();
+            const reopens = actor.type === "customer" && status !== "open";
+            return commit(access, now, async (tx, emit) => {
+              // The ticket first: nothing is written if its status is no longer what we read.
+              const updated = await tx.tickets.update(
+                scope,
+                ticket.id,
+                { updatedAt: now, ...(reopens && { status: "open" }) },
+                isPublic ? { status } : undefined,
+              );
+              if (!updated) throw new HelpdeskError("TICKET_CONFLICT");
+              const message = await tx.messages.create(scope, {
+                ...authorOf(actor),
+                conversationId: conversation.id,
+                visibility,
+                body,
+                createdAt: now,
+                dedupeKey,
+              });
+              emit(messageEvent(actor, message, ticket.id));
+              if (reopens) {
+                emit({
+                  type: "ticket.updated",
+                  data: { ticketId: ticket.id, changed: ["status"] },
+                });
+              }
+              return { message, ticket: updated };
             });
-            emit(messageEvent(actor, message, ticket.id));
-            if (reopens) {
-              emit({ type: "ticket.updated", data: { ticketId: ticket.id, changed: ["status"] } });
+          };
+
+          let { status } = ticket;
+          for (let tries = 1; ; tries++) {
+            try {
+              return await attempt(status);
+            } catch (error) {
+              const changed = error instanceof HelpdeskError && error.code === "TICKET_CONFLICT";
+              if (!changed || tries === 5) throw error;
+              const latest = await repository.tickets.findById(scope, ticket.id);
+              if (!latest || latest.status === "closed") throw new HelpdeskError("TICKET_CLOSED");
+              status = latest.status;
             }
-            return { message, ticket: updated };
-          });
+          }
         },
       );
     },
@@ -460,7 +483,9 @@ export function createHelpdeskService(deps: ServiceDeps) {
       input: { email: string; name?: string | undefined },
     ): Promise<{ contact: Contact; created: boolean }> {
       requireAgent(actor, "contact:create");
-      return repository.contacts.findOrCreate(scope, emailContact(input));
+      // The answer may be an existing contact.
+      requireAgent(actor, "contact:read");
+      return repository.contacts.findOrCreate(scope, await emailContact(input));
     },
 
     async getContact({ scope, actor }: HelpdeskAccess, contactId: string): Promise<Contact> {
@@ -562,17 +587,14 @@ async function toDedupeKey(
   return sha256(JSON.stringify([toScopeKey(scope), operation, actor.type, actorId, key]));
 }
 
-/** Duck-typed: the domain must not import Better Auth to recognize its `APIError`. */
-const isRejection = (error: unknown): boolean =>
-  error instanceof HelpdeskError || (error instanceof Error && error.name === "APIError");
-
 export const normalizeEmail = (email: string): string => email.trim().toLowerCase();
 
 /** A contact known only by an address somebody typed. Never linked to a user. */
-export function emailContact(input: { email: string; name?: string | undefined }) {
+export async function emailContact(input: { email: string; name?: string | undefined }) {
   const email = normalizeEmail(input.email);
   return {
-    identityKey: `email:${email}`,
+    // Hashed, because an address can be longer than an indexed MySQL column.
+    identityKey: `email:${await sha256(email)}`,
     email,
     emailVerified: false,
     name: input.name ?? null,

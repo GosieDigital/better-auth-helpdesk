@@ -1,4 +1,5 @@
 import type { AuthContext, User } from "better-auth";
+import { APIError } from "better-auth/api";
 import { compileRoles, DEFAULT_ROLES } from "../core/permissions.js";
 import type { HelpdeskScope } from "../core/scope.js";
 import { createHelpdeskService } from "../core/service.js";
@@ -76,6 +77,7 @@ export function createRuntime(options: HelpdeskOptions, context: AuthContext) {
     dispatcher,
     hooks: options.hooks ?? {},
     accessTokenTtlSeconds: options.customers?.accessTokenTtlSeconds ?? TOKEN_TTL_SECONDS,
+    isAuthError: (error) => error instanceof APIError,
     logError,
     directory: {
       async isAgent(scope, userId) {
@@ -111,7 +113,6 @@ export function createRuntime(options: HelpdeskOptions, context: AuthContext) {
     repository,
     dispatcher,
     service,
-    logger,
     findMembership,
     permissionsOf,
     /** Null if the organization does not exist. */

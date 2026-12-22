@@ -1,5 +1,5 @@
 import type { GenericEndpointContext } from "better-auth";
-import { getSessionFromCtx } from "better-auth/api";
+import { getAuthoritativeSessionFromCtx } from "better-auth/api";
 import { HelpdeskError } from "../core/errors.js";
 import type { HelpdeskScope } from "../core/scope.js";
 import { emailContact, normalizeEmail } from "../core/service.js";
@@ -48,13 +48,14 @@ export async function customerAccess(
     if (!access) throw new HelpdeskError("HELPDESK_UNAUTHORIZED");
     return access;
   }
-  const session = await getSessionFromCtx(ctx);
+  // Not the cookie cache: a revoked session must stop working at once.
+  const session = await getAuthoritativeSessionFromCtx(ctx);
   if (!session) throw new HelpdeskError("HELPDESK_UNAUTHORIZED");
-  const scope = await publicScope(runtime, requestedOrganizationId);
-  const contact = await runtime.repository.contacts.findByIdentityKey(
-    scope,
-    userIdentityKey(session.user.id),
-  );
+  const scope = await requestedScope(runtime, requestedOrganizationId);
+  const contact =
+    scope &&
+    (await runtime.repository.contacts.findByIdentityKey(scope, userIdentityKey(session.user.id)));
+  // Same answer whether the organization is missing or the user has no tickets in it.
   if (!contact) throw new HelpdeskError("CONTACT_NOT_FOUND");
   return { scope, actor: { type: "customer", contactId: contact.id } };
 }
@@ -70,7 +71,7 @@ export async function submitterAccess(
   },
 ): Promise<{ access: HelpdeskAccess; contact: Contact; anonymous: boolean }> {
   const { allowAnonymous = false, canSubmit } = runtime.options.customers ?? {};
-  const session = await getSessionFromCtx(ctx);
+  const session = await getAuthoritativeSessionFromCtx(ctx);
   const user = (session?.user ?? null) as HelpdeskUser | null;
   // A session wins over a typed address: the contact must be who Better Auth says it is.
   const email = user ? user.email : input.email;
@@ -83,19 +84,14 @@ export async function submitterAccess(
     : !runtime.organizationMode;
   if (!allowed) throw new HelpdeskError("SUBMISSION_NOT_ALLOWED");
 
-  const { contact } = await runtime.repository.contacts.findOrCreate(
-    scope,
-    user
-      ? {
-          identityKey: userIdentityKey(user.id),
-          email: normalizeEmail(user.email),
-          emailVerified: user.emailVerified,
-          name: user.name || null,
-          userId: user.id,
-          createdAt: new Date(),
-        }
-      : emailContact({ email, name: input.name }),
-  );
+  const contact = user
+    ? await userContact(runtime, scope, user)
+    : (
+        await runtime.repository.contacts.findOrCreate(
+          scope,
+          await emailContact({ email, name: input.name }),
+        )
+      ).contact;
   return {
     access: { scope, actor: { type: "customer", contactId: contact.id } },
     contact,
@@ -103,16 +99,51 @@ export async function submitterAccess(
   };
 }
 
+/** The user's contact, brought up to date: mail must not go to an address they gave up. */
+async function userContact(
+  { repository }: HelpdeskRuntime,
+  scope: HelpdeskScope,
+  user: HelpdeskUser,
+): Promise<Contact> {
+  const current = {
+    email: normalizeEmail(user.email),
+    emailVerified: user.emailVerified,
+    name: user.name || null,
+  };
+  const { contact } = await repository.contacts.findOrCreate(scope, {
+    ...current,
+    identityKey: userIdentityKey(user.id),
+    userId: user.id,
+    createdAt: new Date(),
+  });
+  if (
+    contact.email === current.email &&
+    contact.emailVerified === current.emailVerified &&
+    contact.name === current.name
+  ) {
+    return contact;
+  }
+  return (await repository.contacts.update(scope, contact.id, current)) ?? contact;
+}
+
 /** The scope a caller names without proving membership. Grants nothing by itself. */
 export async function publicScope(
   runtime: HelpdeskRuntime,
   requestedOrganizationId: string | undefined,
 ): Promise<HelpdeskScope> {
-  if (!runtime.organizationMode) return SINGLE_TENANT_SCOPE;
-  if (!requestedOrganizationId) throw new HelpdeskError("ORGANIZATION_REQUIRED");
-  const scope = await runtime.findOrganizationScope(requestedOrganizationId);
+  const scope = await requestedScope(runtime, requestedOrganizationId);
   if (!scope) throw new HelpdeskError("SUBMISSION_NOT_ALLOWED");
   return scope;
+}
+
+/** Null if the organization does not exist. */
+async function requestedScope(
+  runtime: HelpdeskRuntime,
+  organizationId: string | undefined,
+): Promise<HelpdeskScope | null> {
+  if (!runtime.organizationMode) return SINGLE_TENANT_SCOPE;
+  if (!organizationId) throw new HelpdeskError("ORGANIZATION_REQUIRED");
+  return runtime.findOrganizationScope(organizationId);
 }
 
 const userIdentityKey = (userId: string) => `user:${userId}`;

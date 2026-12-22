@@ -9,6 +9,10 @@ import type { HelpdeskEvent, HelpdeskEventActor, NewHelpdeskEvent } from "../eve
  * Rules every implementation must follow:
  * - A `scope` argument is a hard filter. A record in another scope does not exist.
  * - Methods return `null` for "not found"; they throw only for infrastructure failures.
+ * - `dedupeKey` and `tokenHash` are unique. A `create` that repeats one must throw: this is
+ *   what decides between two identical requests that race.
+ * - Lists return every record once, also when many share the same sort value. A cursor that
+ *   the repository did not issue for this list throws `HelpdeskError("INVALID_CURSOR")`.
  * - Methods marked *system* have no scope argument. They serve the outbox worker and
  *   token resolution, and are never reachable with a client-supplied scope.
  */
@@ -40,7 +44,7 @@ export interface HelpdeskRepository {
       scope: HelpdeskScope,
       id: string,
       patch: Partial<Omit<Ticket, "id" | "version" | "createdAt" | "contactId">>,
-      guard?: { version?: number; notStatus?: Ticket["status"] },
+      guard?: { version?: number; status?: Ticket["status"] },
     ): Promise<Ticket | null>;
   };
 
@@ -74,6 +78,12 @@ export interface HelpdeskRepository {
       input: Omit<Contact, "id"> & { identityKey: string },
     ): Promise<{ contact: Contact; created: boolean }>;
     findById(scope: HelpdeskScope, id: string): Promise<Contact | null>;
+    /** Returns the new contact, or `null` if there is none with this id. */
+    update(
+      scope: HelpdeskScope,
+      id: string,
+      patch: Pick<Contact, "email" | "emailVerified" | "name">,
+    ): Promise<Contact | null>;
     findByIdentityKey(scope: HelpdeskScope, identityKey: string): Promise<Contact | null>;
     /** Newest first. */
     list(scope: HelpdeskScope, query: PageRequest & { email?: string }): Promise<Page<Contact>>;

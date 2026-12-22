@@ -5,10 +5,10 @@
 Nobody, until you say so. For each request the plugin finds the user's helpdesk roles and combines their
 permissions. No permissions means no access.
 
-| Mode | Source of the role | Default mapping |
-|---|---|---|
-| Single tenant | `agents.userIds` (always `admin`), or `user.role` if the `admin()` plugin is installed | `owner` and `admin` become `admin` |
-| Organization | The user's role in that organization | `owner` and `admin` become `admin`; **`member` gets nothing** |
+| Mode          | Source of the role                                                                     | Default mapping                                               |
+| ------------- | -------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
+| Single tenant | `agents.userIds` (always `admin`), or `user.role` if the `admin()` plugin is installed | `owner` and `admin` become `admin`                            |
+| Organization  | The user's role in that organization                                                   | `owner` and `admin` become `admin`; **`member` gets nothing** |
 
 ```ts
 helpdesk({
@@ -32,20 +32,20 @@ or a revoked session loses access with the next request.
 
 ## Built-in roles
 
-| Permission | `admin` | `agent` | `viewer` |
-|---|---|---|---|
-| `ticket:read` | ✓ | ✓ | ✓ |
-| `ticket:create` | ✓ | ✓ | |
-| `ticket:update` | ✓ | ✓ | |
-| `ticket:assign` | ✓ | ✓ | |
-| `conversation:read` (public messages) | ✓ | ✓ | ✓ |
-| `conversation:create` | ✓ | ✓ | |
-| `message:create` | ✓ | ✓ | |
-| `message:read-internal` | ✓ | ✓ | ✓ |
-| `message:create-internal` | ✓ | ✓ | |
-| `contact:read` | ✓ | ✓ | ✓ |
-| `contact:create` | ✓ | ✓ | |
-| `helpdesk:admin` (dead events) | ✓ | | |
+| Permission                                                                  | `admin` | `agent` | `viewer` |
+| --------------------------------------------------------------------------- | ------- | ------- | -------- |
+| `ticket:read`                                                               | ✓       | ✓       | ✓        |
+| `ticket:create`                                                             | ✓       | ✓       |          |
+| `ticket:update`                                                             | ✓       | ✓       |          |
+| `ticket:assign`                                                             | ✓       | ✓       |          |
+| `conversation:read` (public messages)                                       | ✓       | ✓       | ✓        |
+| `conversation:create`                                                       | ✓       | ✓       |          |
+| `message:create`                                                            | ✓       | ✓       |          |
+| `message:read-internal`                                                     | ✓       | ✓       | ✓        |
+| `message:create-internal`                                                   | ✓       | ✓       |          |
+| `contact:read`                                                              | ✓       | ✓       | ✓        |
+| `contact:create` (needs `contact:read` too: it returns an existing contact) | ✓       | ✓       |          |
+| `helpdesk:admin` (dead events)                                              | ✓       |         |          |
 
 Add or replace roles:
 

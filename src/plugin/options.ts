@@ -110,6 +110,9 @@ export function assertOptions(options: HelpdeskOptions, knownRole: (role: string
       fail(`${name} must be a positive integer`);
     }
   }
+  if (outbox?.maxAttempts === 1 && outbox.dispatch !== "manual") {
+    fail("outbox.maxAttempts must be at least 2, because a crash uses up the inline attempt");
+  }
 }
 
 export function fail(message: string): never {

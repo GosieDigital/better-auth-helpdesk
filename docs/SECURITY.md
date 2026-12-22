@@ -1,16 +1,16 @@
 # Security model
 
-To report a vulnerability, use *Report a vulnerability* on the repository's Security tab rather than a
+To report a vulnerability, use _Report a vulnerability_ on the repository's Security tab rather than a
 public issue.
 
 ## Who can do what
 
-| Caller | Proves it with | Can reach |
-|---|---|---|
-| Agent | Better Auth session plus a helpdesk role in the scope | What the role's [permissions](PERMISSIONS.md) allow, in that scope |
-| Signed-in customer | Better Auth session | Their own tickets in the named scope |
-| Visitor | Access token | One ticket |
-| Server code | Being in your process (`auth.api.ingest…`, `issue…`, `revoke…`, `sweep…`, `purge…`) | Everything. These operations have no HTTP route. |
+| Caller             | Proves it with                                                                      | Can reach                                                          |
+| ------------------ | ----------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| Agent              | Better Auth session plus a helpdesk role in the scope                               | What the role's [permissions](PERMISSIONS.md) allow, in that scope |
+| Signed-in customer | Better Auth session                                                                 | Their own tickets in the named scope                               |
+| Visitor            | Access token                                                                        | One ticket                                                         |
+| Server code        | Being in your process (`auth.api.ingest…`, `issue…`, `revoke…`, `sweep…`, `purge…`) | Everything. These operations have no HTTP route.                   |
 
 ## Tenant isolation
 
@@ -29,9 +29,11 @@ public issue.
   endpoints only.
 - Whoever has the token has the ticket. Treat links that contain one like passwords.
 - A visitor's address is a claim. It is stored with `emailVerified: false` and never joined to an account.
-  Show agents that flag.
+  Show agents that flag. The name is a claim too: the first one given for an address stays.
 - Customer responses are built from allow-lists. Internal notes, assignee, priority and agents' ids are not
-  in them.
+  in them, nor is `updatedAt`, which would show when a note was written.
+- Sessions are checked against the database, not the cookie cache, so a revoked session stops working at once.
+- No response may be cached (`Cache-Control: no-store`).
 
 ## Your responsibilities
 
@@ -39,6 +41,7 @@ public issue.
   tickets and 20 messages a minute per client, but Better Auth enforces rate limits only in production by
   default, and only as well as it can see the client's IP address.
 - **Message bodies are plain text from strangers.** They are stored as sent. Escape them when you render them.
+  Subjects and names cannot contain line breaks or other control characters.
 - **`ingestHelpdeskMessage` trusts you** to have matched the sender. A `From` header alone proves nothing.
 - **Hooks and realtime events** include internal notes. Check `visibility`.
 - **Deleting an organization:** call `purgeHelpdeskOrganization`, for example from the organization plugin's

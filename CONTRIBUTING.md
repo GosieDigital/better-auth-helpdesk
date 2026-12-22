@@ -14,12 +14,12 @@ bun run check
 
 `check` runs lint, types, tests, the build and the size budget. CI runs the same script. Other suites:
 
-| Command | What it proves |
-|---|---|
-| `bun run test:compat` | Every supported Better Auth version passes. Accepts versions: `bun run test:compat 1.7.31` |
-| `bun run test:package` | The packed tarball works on Node.js, and its types resolve under strict pnpm |
+| Command                 | What it proves                                                                                   |
+| ----------------------- | ------------------------------------------------------------------------------------------------ |
+| `bun run test:compat`   | Every supported Better Auth version passes. Accepts versions: `bun run test:compat 1.7.31`       |
+| `bun run test:package`  | The packed tarball works on Node.js, and its types resolve under strict pnpm                     |
 | `bun run test:postgres` | The repository contract holds on PostgreSQL. Needs `TEST_POSTGRES_URL` for a disposable database |
-| `bun run bench` | Prints baselines for the hot paths |
+| `bun run bench`         | Prints baselines for the hot paths                                                               |
 
 ## Before you change something
 

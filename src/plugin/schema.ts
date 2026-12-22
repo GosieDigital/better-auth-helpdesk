@@ -6,8 +6,7 @@ const optional = { type: "string", required: false } as const;
 const date = { type: "date", required: true } as const;
 
 const user = { model: "user", field: "id", onDelete: "set null" } as const;
-// Contacts are only removed by a scope purge. A single cascade path (through the
-// ticket) keeps the schema valid on SQL Server.
+// Contacts are only removed by a scope purge.
 const contact = { model: MODELS.contact, field: "id", onDelete: "no action" } as const;
 const ticket = { model: MODELS.ticket, field: "id", onDelete: "cascade" } as const;
 
@@ -16,7 +15,7 @@ export const helpdeskSchema = {
   [MODELS.contact]: {
     fields: {
       scopeKey: required,
-      /** `user:<id>` or `email:<address>`: what makes a contact the same contact. */
+      /** `user:<id>` or `email:<sha256 of the address>`: what makes a contact the same contact. */
       identityKey: required,
       email: required,
       emailVerified: { type: "boolean", required: true },

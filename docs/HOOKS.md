@@ -27,17 +27,23 @@ helpdesk({
 - A repeated idempotent request returns the first result without running them again.
 - A ticket's first message runs `beforeTicketCreate`, not `beforeMessageSend`.
 
+## Do not call the helpdesk inside a Better Auth transaction
+
+Better Auth runs some of its `databaseHooks`, such as `user.create.before`, inside its own transaction. The
+helpdesk cannot join that transaction, so its API throws there. Use the matching `after` hook, which runs once
+the transaction has committed.
+
 ## After hooks: react to what happened
 
-| Hook | Event | When |
-|---|---|---|
-| `afterTicketCreate` | `ticket.created` | |
-| `afterTicketUpdate` | `ticket.updated` | Subject, status or priority changed. Also when a customer's reply reopens the ticket. |
-| `afterTicketAssigned` | `ticket.assigned` | Agent or team changed. |
-| `afterTicketClosed` | `ticket.closed` | In addition to `ticket.updated`. |
-| `afterConversationCreated` | `conversation.created` | |
-| `afterMessageSend` | `message.sent` | An agent wrote. **Check `visibility`** before you notify a customer. |
-| `afterMessageReceived` | `message.received` | A customer wrote. |
+| Hook                       | Event                  | When                                                                                  |
+| -------------------------- | ---------------------- | ------------------------------------------------------------------------------------- |
+| `afterTicketCreate`        | `ticket.created`       |                                                                                       |
+| `afterTicketUpdate`        | `ticket.updated`       | Subject, status or priority changed. Also when a customer's reply reopens the ticket. |
+| `afterTicketAssigned`      | `ticket.assigned`      | Agent or team changed.                                                                |
+| `afterTicketClosed`        | `ticket.closed`        | In addition to `ticket.updated`.                                                      |
+| `afterConversationCreated` | `conversation.created` |                                                                                       |
+| `afterMessageSend`         | `message.sent`         | An agent wrote. **Check `visibility`** before you notify a customer.                  |
+| `afterMessageReceived`     | `message.received`     | A customer wrote.                                                                     |
 
 ```ts
 hooks: {
@@ -60,6 +66,9 @@ the event.
   up to an hour, and is **dead** after 8 attempts.
 - **Deduplicate on `event.id`.** It is the same in every attempt. A repeat also happens if the process dies
   after your hook ran, or if the hook takes longer than the 60 s lease.
+- **One event is one delivery.** If the realtime provider fails, the after hook runs again as well.
+- The events of one operation are delivered one after the other. If the first ones use up the lease, the sweep
+  delivers the rest.
 - **Order is not guaranteed** once something is retried.
 - Events nobody listens to are not stored. Adding a hook later does not replay the past.
 

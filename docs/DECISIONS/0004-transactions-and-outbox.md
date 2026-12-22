@@ -4,7 +4,9 @@ A change and its events are written in one `adapter.transaction()`. A dispatcher
 commit and removes them once delivered.
 
 - **`adapter.transaction`, not `runWithTransaction`.** The latter would join a transaction the host has already
-  open, but only `@better-auth/core` exports it, which we do not depend on.
+  open, but only `@better-auth/core` exports it, which we do not depend on. We detect an open one with
+  `getCurrentAdapter` and refuse to run: on SQLite a second transaction would wait for the first forever, and
+  elsewhere a ticket would survive the host's rollback.
 - **Capability is detected, not assumed.** Without real transactions the plugin still works, with a warning.
   Refusing to start would exclude D1 and the default Drizzle and Prisma setups. `requireTransactions` makes
   it strict.

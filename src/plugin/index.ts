@@ -39,6 +39,11 @@ export function helpdesk(options: HelpdeskOptions = {}) {
           "[helpdesk] Nobody can work in this helpdesk. Set agents.userIds, agents.resolveRoles, or add the admin() plugin.",
         );
       }
+      if (reusesIds(context)) {
+        fail(
+          'generateId "serial" on SQLite reuses the id of a deleted user or organization, and the next one would inherit its tickets. Use another generateId',
+        );
+      }
       if (!runtimeFor(context).repository.capabilities.transactions) {
         const message =
           "The storage adapter does not support transactions, so a failure can leave partial writes";
@@ -57,4 +62,13 @@ export function helpdesk(options: HelpdeskOptions = {}) {
     $ERROR_CODES: HELPDESK_ERROR_CODES,
     options,
   } satisfies BetterAuthPlugin;
+}
+
+/** Better Auth creates SQLite's serial keys without AUTOINCREMENT. Drizzle and Prisma do not. */
+function reusesIds({ adapter, options }: AuthContext): boolean {
+  return (
+    options.advanced?.database?.generateId === "serial" &&
+    adapter.id === "kysely" &&
+    (adapter.options as { type?: unknown } | undefined)?.type === "sqlite"
+  );
 }

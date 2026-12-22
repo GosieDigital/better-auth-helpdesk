@@ -1,0 +1,150 @@
+import { Database } from "bun:sqlite";
+import { describe, expect, test } from "bun:test";
+import type { HelpdeskOptions, HelpdeskRepository } from "../src/index.js";
+import { helpdesk } from "../src/index.js";
+import { codeOf, createAuth, repositoryOf, signUp, type TestAuth } from "./harness.js";
+
+/** A helpdesk on SQLite whose repository the test can tamper with. */
+async function tampered(
+  tamper: (repository: HelpdeskRepository) => HelpdeskRepository,
+  options: HelpdeskOptions = {},
+) {
+  const database = new Database(":memory:");
+  const base = await createAuth({}, { database });
+  const repository = tamper(await repositoryOf(base));
+  const auth = await createAuth(
+    { agents: { resolveRoles: () => "admin" }, ...options, repository },
+    { database },
+  );
+  return { auth, database };
+}
+
+/** Like Drizzle, Prisma and D1 by default: every write stands on its own. */
+const withoutTransactions = (repository: HelpdeskRepository): HelpdeskRepository => {
+  const store: HelpdeskRepository = {
+    ...repository,
+    capabilities: { transactions: false },
+    transaction: (work) => work(store),
+  };
+  return store;
+};
+
+const mail = { email: "c@example.com", subject: "S", body: "B", idempotencyKey: "message-id-1" };
+
+describe("found in the 0.0.1 correctness review", () => {
+  test("without transactions, a ticket whose message was lost is not reported as filed", async () => {
+    let broken = true;
+    const { auth } = await tampered((repository) => {
+      const messages: HelpdeskRepository["messages"] = {
+        ...repository.messages,
+        create: (scope, input) =>
+          broken ? Promise.reject(new Error("disk")) : repository.messages.create(scope, input),
+      };
+      return withoutTransactions({ ...repository, messages });
+    });
+    const ingest = () => auth.api.ingestHelpdeskTicket({ body: mail });
+    expect(await codeOf(ingest)).toBe("IDEMPOTENCY_CONFLICT");
+    broken = false;
+    expect(await codeOf(ingest)).toBe("IDEMPOTENCY_CONFLICT");
+  });
+
+  test("a call inside a host transaction fails at once instead of locking the database", async () => {
+    let auth: TestAuth | undefined;
+    let seen: unknown;
+    const ingest = (when: "before" | "after") => async () => {
+      if (hook !== when) return;
+      await auth?.api.ingestHelpdeskTicket({ body: mail }).catch((error) => {
+        seen = error;
+      });
+    };
+    let hook: "before" | "after" = "before";
+    auth = await createAuth(
+      {},
+      { databaseHooks: { user: { create: { before: ingest("before"), after: ingest("after") } } } },
+    );
+    await signUp(auth);
+    expect(String(seen)).toContain("transaction");
+    seen = undefined;
+    hook = "after";
+    await signUp(auth);
+    expect(seen).toBeUndefined();
+  });
+
+  test("a reply that races with a status change reopens the ticket and says so", async () => {
+    const changes: string[] = [];
+    let race = async () => {};
+    const { auth } = await tampered((repository) => repository, {
+      hooks: {
+        beforeMessageSend: () => race(),
+        afterTicketUpdate: (event) => void changes.push(event.actor.type),
+      },
+    });
+    const { headers } = await signUp(auth);
+    const { ticket, conversation } = await auth.api.ingestHelpdeskTicket({ body: mail });
+    const set = (status: "resolved" | "closed") => async () => {
+      await auth.api.updateHelpdeskTicket({ body: { ticketId: ticket.id, status }, headers });
+    };
+    const reply = () =>
+      auth.api.ingestHelpdeskMessage({ body: { conversationId: conversation.id, body: "Hi" } });
+
+    race = set("resolved");
+    expect((await reply()).ticket.status).toBe("open");
+    expect(changes).toEqual(["agent", "customer"]);
+    race = set("closed");
+    expect(await codeOf(reply)).toBe("TICKET_CLOSED");
+  });
+
+  test("inline delivery stops when its lease is over, so the sweep does not repeat it", async () => {
+    const delivered: string[] = [];
+    const { auth, database } = await tampered((repository) => repository, {
+      outbox: { leaseSeconds: 1 },
+      hooks: {
+        async afterTicketCreate(event) {
+          await Bun.sleep(1100);
+          delivered.push(event.type);
+        },
+        afterMessageReceived: (event) => void delivered.push(event.type),
+      },
+    });
+    await auth.api.ingestHelpdeskTicket({ body: mail });
+    expect(delivered).toEqual(["ticket.created"]);
+    await auth.api.sweepHelpdeskOutbox({});
+    expect(delivered).toEqual(["ticket.created", "message.received"]);
+    expect(database.query("SELECT * FROM helpdeskOutbox").all()).toEqual([]);
+  });
+
+  test("one storage error does not stop the rest of a sweep", async () => {
+    let failures = 1;
+    const { auth } = await tampered(
+      (repository) => ({
+        ...repository,
+        outbox: {
+          ...repository.outbox,
+          complete: (record) =>
+            failures-- > 0 ? Promise.reject(new Error("disk")) : repository.outbox.complete(record),
+        },
+      }),
+      { outbox: { dispatch: "manual" }, hooks: { afterTicketCreate: () => {} } },
+    );
+    for (const idempotencyKey of ["message-1", "message-2", "message-3"]) {
+      await auth.api.ingestHelpdeskTicket({ body: { ...mail, idempotencyKey } });
+    }
+    expect(await auth.api.sweepHelpdeskOutbox({})).toEqual({ delivered: 2, retrying: 1, dead: 0 });
+  });
+
+  test("a single attempt is refused for inline delivery: a crash would use it up", () => {
+    expect(() => helpdesk({ outbox: { maxAttempts: 1 } })).toThrow(/at least 2/);
+    expect(() => helpdesk({ outbox: { maxAttempts: 1, dispatch: "manual" } })).not.toThrow();
+  });
+
+  test("a contact's identity key fits an indexed MySQL column, however long the address", async () => {
+    const { auth, database } = await tampered((repository) => repository);
+    const label = "a".repeat(60);
+    const email = `x@${label}.${label}.${label}.${label}.com`;
+    await auth.api.ingestHelpdeskTicket({ body: { ...mail, email } });
+    const [row] = database.query('SELECT "identityKey" AS key FROM helpdeskContact').all() as {
+      key: string;
+    }[];
+    expect(row?.key.length).toBeLessThanOrEqual(191);
+  });
+});

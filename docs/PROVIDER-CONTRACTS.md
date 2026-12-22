@@ -1,9 +1,9 @@
 # Provider contracts
 
-| Contract | Status in 0.0.1 |
-|---|---|
-| `HelpdeskRepository` | Used. Default on the Better Auth adapter; replace it with the `repository` option. |
-| `HelpdeskRealtimeProvider` | Used, optional: `providers.realtime`. |
+| Contract                                                                                              | Status in 0.0.1                                                                                                      |
+| ----------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `HelpdeskRepository`                                                                                  | Used. Default on the Better Auth adapter; replace it with the `repository` option.                                   |
+| `HelpdeskRealtimeProvider`                                                                            | Used, optional: `providers.realtime`.                                                                                |
 | `HelpdeskEmailProvider`, `HelpdeskStorageProvider`, `HelpdeskQueueProvider`, `HelpdeskSearchProvider` | Types only. Nothing calls them, and there is no option to pass one. They show the intended direction and may change. |
 
 ## Your own repository

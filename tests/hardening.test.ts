@@ -1,0 +1,142 @@
+import type { Database } from "bun:sqlite";
+import { describe, expect, test } from "bun:test";
+import { APIError } from "better-auth/api";
+import { codeOf, createAuth, createOrganization, http, signUp } from "./harness.js";
+
+const everyoneIsAgent = { agents: { resolveRoles: () => "agent" } };
+
+describe("found in the 0.0.1 security review", () => {
+  test("refuses ids that SQLite hands out again after a deletion", async () => {
+    // A new user would otherwise inherit the tickets of the deleted one.
+    const serial = createAuth({}, { advanced: { database: { generateId: "serial" } } });
+    expect(await codeOf(serial)).toContain("reuses");
+  });
+
+  test("an internal note leaves no trace in what the customer sees", async () => {
+    const auth = await createAuth(everyoneIsAgent);
+    const { headers } = await signUp(auth);
+    const { ticket, conversation } = await auth.api.createHelpdeskCustomerTicket({
+      body: { subject: "S", body: "B" },
+      headers,
+    });
+    const view = async () =>
+      JSON.stringify([
+        await auth.api.getHelpdeskCustomerTicket({ query: { ticketId: ticket.id }, headers }),
+        await auth.api.listHelpdeskCustomerTickets({ query: {}, headers }),
+      ]);
+    const before = await view();
+    await Bun.sleep(5);
+    await auth.api.sendHelpdeskMessage({
+      body: { conversationId: conversation.id, body: "note", visibility: "internal" },
+      headers,
+    });
+    expect(await view()).toBe(before);
+  });
+
+  test("a customer cannot tell an existing organization from a missing one", async () => {
+    const auth = await createAuth({ tenancy: "organization" });
+    const org = await createOrganization(auth, "acme");
+    const { headers } = await signUp(auth);
+    const list = (organizationId: string) =>
+      codeOf(auth.api.listHelpdeskCustomerTickets({ query: { organizationId }, headers }));
+    expect([await list(org.id), await list("missing")]).toEqual([
+      "CONTACT_NOT_FOUND",
+      "CONTACT_NOT_FOUND",
+    ]);
+  });
+
+  test("a revoked session is refused although the cookie cache still holds it", async () => {
+    const auth = await createAuth(everyoneIsAgent, {
+      session: { cookieCache: { enabled: true, maxAge: 300 } },
+    });
+    const user = await signUp(auth);
+    const file = () =>
+      auth.api.createHelpdeskCustomerTicket({
+        body: { subject: "S", body: "B" },
+        headers: user.headers,
+      });
+    await file();
+    (auth.options.database as unknown as Database).run("DELETE FROM session");
+    expect(await codeOf(file)).toBe("HELPDESK_UNAUTHORIZED");
+    expect(
+      await codeOf(auth.api.listHelpdeskCustomerTickets({ query: {}, headers: user.headers })),
+    ).toBe("HELPDESK_UNAUTHORIZED");
+  });
+
+  test("no response may be stored by a cache", async () => {
+    const auth = await createAuth(everyoneIsAgent);
+    const { headers } = await signUp(auth);
+    for (const path of ["agent/me", "ticket/list", "contact/list"]) {
+      const response = await http(auth, "GET", `/helpdesk/${path}`, { headers });
+      expect(response.status).toBe(200);
+      expect(response.headers.get("cache-control")).toContain("no-store");
+    }
+    // Whatever is added later must do the same.
+    for (const endpoint of Object.values(auth.api)) {
+      const { path, options } = endpoint as {
+        path?: string;
+        options: { metadata?: { noStore?: boolean } };
+      };
+      if (path?.startsWith("/helpdesk/")) {
+        expect([path, options.metadata?.noStore]).toEqual([path, true]);
+      }
+    }
+  });
+
+  test("only Better Auth's own APIError passes from a before hook to the caller", async () => {
+    let thrown: Error = new APIError("BAD_REQUEST", { code: "MINE", message: "no" });
+    const auth = await createAuth({
+      ...everyoneIsAgent,
+      hooks: {
+        beforeTicketCreate() {
+          throw thrown;
+        },
+      },
+    });
+    const { headers } = await signUp(auth);
+    const file = () =>
+      auth.api.createHelpdeskCustomerTicket({ body: { subject: "S", body: "B" }, headers });
+    expect(await codeOf(file)).toBe("MINE");
+    thrown = Object.assign(new Error("sk-secret"), { name: "APIError", body: { code: "LEAK" } });
+    expect(await codeOf(file)).toBe("HOOK_FAILED");
+  });
+
+  test("a signed-in customer's contact follows their current address", async () => {
+    const auth = await createAuth(everyoneIsAgent);
+    const { id, headers } = await signUp(auth, "old@example.com");
+    const file = () =>
+      auth.api.createHelpdeskCustomerTicket({ body: { subject: "S", body: "B" }, headers });
+    await file();
+    (auth.options.database as unknown as Database).run(
+      "UPDATE user SET email = 'new@example.com', \"emailVerified\" = 1 WHERE id = ?",
+      [id],
+    );
+    await file();
+    const { items } = await auth.api.listHelpdeskContacts({ query: {}, headers });
+    expect(items).toMatchObject([{ email: "new@example.com", emailVerified: true, userId: id }]);
+  });
+
+  test("creating a contact does not reveal one to a role that cannot read contacts", async () => {
+    const auth = await createAuth({
+      agents: { resolveRoles: () => "intake" },
+      roles: { intake: ["contact:create"] },
+    });
+    const { headers } = await signUp(auth);
+    expect(
+      await codeOf(
+        auth.api.createHelpdeskContact({ body: { email: "someone@example.com" }, headers }),
+      ),
+    ).toBe("HELPDESK_FORBIDDEN");
+  });
+
+  test("subjects and names cannot smuggle line breaks into mail headers", async () => {
+    const auth = await createAuth({ customers: { allowAnonymous: true }, ...everyoneIsAgent });
+    const post = (body: object) =>
+      http(auth, "POST", "/helpdesk/customer/ticket/create", {
+        body: { email: "v@example.com", subject: "S", body: "Two\nlines", ...body },
+      });
+    expect((await post({})).status).toBe(200);
+    expect((await post({ subject: "s\r\nBcc: evil@example.com" })).status).toBe(400);
+    expect((await post({ name: "n\nx" })).status).toBe(400);
+  });
+});

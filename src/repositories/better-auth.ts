@@ -54,9 +54,7 @@ function build(
       async update(scope, id, patch, guard) {
         const where = [...scopeWhere(scope), is("id", id)];
         if (guard?.version !== undefined) where.push(is("version", guard.version));
-        if (guard?.notStatus !== undefined) {
-          where.push({ field: "status", operator: "ne", value: guard.notStatus });
-        }
+        if (guard?.status !== undefined) where.push(is("status", guard.status));
         // The only adapter write whose `where` is a race-safe guard.
         const row = await db.incrementOne<Row>({
           model: MODELS.ticket,
@@ -115,6 +113,14 @@ function build(
         }
       },
       findById: (scope, id) => findOne(db, MODELS.contact, scope, "id", id, toContact),
+      async update(scope, id, patch) {
+        const row = await db.update<Row>({
+          model: MODELS.contact,
+          where: [...scopeWhere(scope), is("id", id)],
+          update: patch,
+        });
+        return row && toContact(row);
+      },
       findByIdentityKey: (scope, key) =>
         findOne(db, MODELS.contact, scope, "identityKey", key, toContact),
       list(scope, query) {

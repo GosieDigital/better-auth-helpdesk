@@ -99,6 +99,8 @@ export function createDispatcher(deps: DispatcherDeps) {
       if (!inline || records.length === 0) return;
       const task = (async () => {
         for (const record of records) {
+          // An earlier hook was slow. From here on the sweep may deliver this one.
+          if (Date.now() >= record.event.occurredAt.getTime() + leaseMs) return;
           try {
             await deliver(record);
           } catch (error) {
@@ -114,18 +116,24 @@ export function createDispatcher(deps: DispatcherDeps) {
     async sweep(limit: number): Promise<SweepResult> {
       const result: SweepResult = { delivered: 0, retrying: 0, dead: 0 };
       for (const due of await repository.outbox.due(new Date(), limit)) {
-        if (due.attempts >= maxAttempts) {
-          // Its last worker died mid-delivery. Do not let a poison event loop forever.
-          await repository.outbox.fail(due, {
-            status: "dead",
-            availableAt: new Date(),
-            error: "Delivery did not finish",
-          });
-          result.dead++;
-          continue;
+        try {
+          if (due.attempts >= maxAttempts) {
+            // Its last worker died mid-delivery. Do not let a poison event loop forever.
+            await repository.outbox.fail(due, {
+              status: "dead",
+              availableAt: new Date(),
+              error: "Delivery did not finish",
+            });
+            result.dead++;
+            continue;
+          }
+          const record = await repository.outbox.claim(due, lease());
+          if (record) result[await deliver(record)]++;
+        } catch (error) {
+          // Storage failed. The event becomes due again when its lease expires.
+          logError(`Could not record the delivery of event ${due.event.id}`, error);
+          result.retrying++;
         }
-        const record = await repository.outbox.claim(due, lease());
-        if (record) result[await deliver(record)]++;
       }
       return result;
     },

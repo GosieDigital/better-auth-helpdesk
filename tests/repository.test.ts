@@ -1,8 +1,11 @@
+import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
-import type { DBAdapter } from "better-auth";
+import { betterAuth, type DBAdapter } from "better-auth";
 import { memoryAdapter } from "better-auth/adapters/memory";
+import { getMigrations } from "better-auth/db/migration";
+import { helpdesk } from "../src/index.js";
 import { createBetterAuthRepository } from "../src/repositories/better-auth.js";
-import { adapterOf, createAuth, repositoryOf } from "./harness.js";
+import { adapterOf, BASE_URL, createAuth, repositoryOf } from "./harness.js";
 import { repositoryContract } from "./repository-contract.js";
 
 repositoryContract("SQLite", async () => {
@@ -11,7 +14,15 @@ repositoryContract("SQLite", async () => {
 
 // Serial ids exercise the id conversion that foreign keys and cursors depend on.
 repositoryContract("SQLite with serial ids", async () => {
-  return repositoryOf(await createAuth({}, { advanced: { database: { generateId: "serial" } } }));
+  // The plugin refuses this combination because of id reuse, so use only its tables.
+  const auth = betterAuth({
+    baseURL: BASE_URL,
+    database: new Database(":memory:"),
+    advanced: { database: { generateId: "serial" } },
+    plugins: [{ id: "tables", schema: helpdesk().schema }],
+  });
+  await (await getMigrations(auth.options)).runMigrations();
+  return createBetterAuthRepository((await auth.$context).adapter as unknown as DBAdapter);
 });
 
 describe("transaction capability", () => {

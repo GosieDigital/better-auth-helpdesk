@@ -1,4 +1,4 @@
-import type { AuthContext, GenericEndpointContext } from "better-auth";
+import { type AuthContext, type GenericEndpointContext, getCurrentAdapter } from "better-auth";
 import { APIError, createAuthEndpoint, sensitiveSessionMiddleware } from "better-auth/api";
 import * as z from "zod";
 import { HelpdeskError } from "../core/errors.js";
@@ -18,11 +18,18 @@ import { agentAccess, customerAccess, publicScope, submitterAccess } from "./acc
 import type { HelpdeskRuntime } from "./runtime.js";
 
 const id = z.string().min(1).max(128);
-const subject = z.string().trim().min(1).max(200);
+// Both end up in mail headers, where a line break would start a new one.
+const singleLine = z
+  .string()
+  .trim()
+  .min(1)
+  .max(200)
+  .regex(/^\P{Cc}*$/u, "Must be a single line");
+const subject = singleLine;
 // 20k UTF-16 units stay under the 64 KiB of a MySQL TEXT column in the worst case.
 const body = z.string().trim().min(1).max(20_000);
 const email = z.email().max(254);
-const name = z.string().trim().min(1).max(200);
+const name = singleLine;
 const channel = z.string().regex(/^[a-z0-9-]{1,32}$/);
 const status = z.enum(TICKET_STATUSES);
 const priority = z.enum(TICKET_PRIORITIES);
@@ -41,6 +48,8 @@ const oneOrMany = <T extends z.ZodType>(item: T) =>
   z.union([item.transform((value) => [value]), z.array(item).min(1).max(10)]);
 
 const session = [sensitiveSessionMiddleware];
+/** On every route: a cache cannot know that the token header decides the response. */
+const metadata = { noStore: true } as const;
 
 export function createEndpoints(runtimeFor: (context: AuthContext) => HelpdeskRuntime) {
   type Session = Parameters<typeof agentAccess>[1];
@@ -50,7 +59,7 @@ export function createEndpoints(runtimeFor: (context: AuthContext) => HelpdeskRu
     organizationId: string | undefined,
     run: (service: HelpdeskRuntime["service"], access: HelpdeskAccess) => Promise<T>,
   ) =>
-    respond(async () => {
+    respond(ctx, async () => {
       const runtime = runtimeFor(ctx.context);
       return run(runtime.service, await agentAccess(runtime, ctx.context.session, organizationId));
     });
@@ -59,7 +68,7 @@ export function createEndpoints(runtimeFor: (context: AuthContext) => HelpdeskRu
     organizationId: string | undefined,
     run: (service: HelpdeskRuntime["service"], access: HelpdeskAccess) => Promise<T>,
   ) =>
-    respond(async () => {
+    respond(ctx, async () => {
       const runtime = runtimeFor(ctx.context);
       return run(runtime.service, await customerAccess(runtime, ctx, organizationId));
     });
@@ -69,7 +78,7 @@ export function createEndpoints(runtimeFor: (context: AuthContext) => HelpdeskRu
 
     getHelpdeskAgent: createAuthEndpoint(
       "/helpdesk/agent/me",
-      { method: "GET", use: session, query: z.object(tenant).optional() },
+      { method: "GET", use: session, metadata, query: z.object(tenant).optional() },
       async (ctx) =>
         ctx.json(
           await asAgent(ctx, ctx.query?.organizationId, async (_, { scope, actor }) => ({
@@ -85,6 +94,7 @@ export function createEndpoints(runtimeFor: (context: AuthContext) => HelpdeskRu
       {
         method: "POST",
         use: session,
+        metadata,
         body: z.object({
           ...tenant,
           contactId: id,
@@ -106,7 +116,7 @@ export function createEndpoints(runtimeFor: (context: AuthContext) => HelpdeskRu
 
     getHelpdeskTicket: createAuthEndpoint(
       "/helpdesk/ticket/get",
-      { method: "GET", use: session, query: z.object({ ...tenant, ticketId: id }) },
+      { method: "GET", use: session, metadata, query: z.object({ ...tenant, ticketId: id }) },
       async (ctx) =>
         ctx.json(
           await asAgent(ctx, ctx.query.organizationId, (service, access) =>
@@ -120,6 +130,7 @@ export function createEndpoints(runtimeFor: (context: AuthContext) => HelpdeskRu
       {
         method: "GET",
         use: session,
+        metadata,
         query: z
           .object({
             ...tenant,
@@ -153,6 +164,7 @@ export function createEndpoints(runtimeFor: (context: AuthContext) => HelpdeskRu
       {
         method: "POST",
         use: session,
+        metadata,
         body: z.object({
           ...tenant,
           ticketId: id,
@@ -175,6 +187,7 @@ export function createEndpoints(runtimeFor: (context: AuthContext) => HelpdeskRu
       {
         method: "POST",
         use: session,
+        metadata,
         body: z.object({
           ...tenant,
           ticketId: id,
@@ -194,7 +207,12 @@ export function createEndpoints(runtimeFor: (context: AuthContext) => HelpdeskRu
 
     createHelpdeskConversation: createAuthEndpoint(
       "/helpdesk/conversation/create",
-      { method: "POST", use: session, body: z.object({ ...tenant, ticketId: id, channel }) },
+      {
+        method: "POST",
+        use: session,
+        metadata,
+        body: z.object({ ...tenant, ticketId: id, channel }),
+      },
       async (ctx) =>
         ctx.json(
           await asAgent(ctx, ctx.body.organizationId, (service, access) =>
@@ -205,7 +223,12 @@ export function createEndpoints(runtimeFor: (context: AuthContext) => HelpdeskRu
 
     listHelpdeskConversations: createAuthEndpoint(
       "/helpdesk/conversation/list",
-      { method: "GET", use: session, query: z.object({ ...tenant, ...page, ticketId: id }) },
+      {
+        method: "GET",
+        use: session,
+        metadata,
+        query: z.object({ ...tenant, ...page, ticketId: id }),
+      },
       async (ctx) =>
         ctx.json(
           await asAgent(ctx, ctx.query.organizationId, (service, access) =>
@@ -219,6 +242,7 @@ export function createEndpoints(runtimeFor: (context: AuthContext) => HelpdeskRu
       {
         method: "POST",
         use: session,
+        metadata,
         body: z.object({
           ...tenant,
           conversationId: id,
@@ -240,6 +264,7 @@ export function createEndpoints(runtimeFor: (context: AuthContext) => HelpdeskRu
       {
         method: "GET",
         use: session,
+        metadata,
         query: z.object({ ...tenant, ...page, conversationId: id, order: order.default("asc") }),
       },
       async (ctx) =>
@@ -252,7 +277,12 @@ export function createEndpoints(runtimeFor: (context: AuthContext) => HelpdeskRu
 
     createHelpdeskContact: createAuthEndpoint(
       "/helpdesk/contact/create",
-      { method: "POST", use: session, body: z.object({ ...tenant, email, name: name.optional() }) },
+      {
+        method: "POST",
+        use: session,
+        metadata,
+        body: z.object({ ...tenant, email, name: name.optional() }),
+      },
       async (ctx) =>
         ctx.json(
           await asAgent(ctx, ctx.body.organizationId, (service, access) =>
@@ -263,7 +293,7 @@ export function createEndpoints(runtimeFor: (context: AuthContext) => HelpdeskRu
 
     getHelpdeskContact: createAuthEndpoint(
       "/helpdesk/contact/get",
-      { method: "GET", use: session, query: z.object({ ...tenant, contactId: id }) },
+      { method: "GET", use: session, metadata, query: z.object({ ...tenant, contactId: id }) },
       async (ctx) =>
         ctx.json(
           await asAgent(ctx, ctx.query.organizationId, (service, access) =>
@@ -277,6 +307,7 @@ export function createEndpoints(runtimeFor: (context: AuthContext) => HelpdeskRu
       {
         method: "GET",
         use: session,
+        metadata,
         query: z.object({ ...tenant, ...page, email: email.optional() }).prefault({}),
       },
       async (ctx) =>
@@ -290,7 +321,12 @@ export function createEndpoints(runtimeFor: (context: AuthContext) => HelpdeskRu
 
     listHelpdeskDeadEvents: createAuthEndpoint(
       "/helpdesk/event/list-dead",
-      { method: "GET", use: session, query: z.object({ ...tenant, ...page }).prefault({}) },
+      {
+        method: "GET",
+        use: session,
+        metadata,
+        query: z.object({ ...tenant, ...page }).prefault({}),
+      },
       async (ctx) =>
         ctx.json(
           await asAgent(ctx, ctx.query.organizationId, async (service, access) =>
@@ -301,7 +337,7 @@ export function createEndpoints(runtimeFor: (context: AuthContext) => HelpdeskRu
 
     retryHelpdeskEvent: createAuthEndpoint(
       "/helpdesk/event/retry",
-      { method: "POST", use: session, body: z.object({ ...tenant, eventId: id }) },
+      { method: "POST", use: session, metadata, body: z.object({ ...tenant, eventId: id }) },
       async (ctx) =>
         ctx.json(
           await asAgent(ctx, ctx.body.organizationId, async (service, access) => {
@@ -317,6 +353,7 @@ export function createEndpoints(runtimeFor: (context: AuthContext) => HelpdeskRu
       "/helpdesk/customer/ticket/create",
       {
         method: "POST",
+        metadata,
         body: z.object({
           ...tenant,
           subject,
@@ -325,12 +362,10 @@ export function createEndpoints(runtimeFor: (context: AuthContext) => HelpdeskRu
           email: email.optional(),
           name: name.optional(),
         }),
-        // The response may contain an access token.
-        metadata: { noStore: true },
       },
       async (ctx) =>
         ctx.json(
-          await respond(async () => {
+          await respond(ctx, async () => {
             const runtime = runtimeFor(ctx.context);
             const { access, contact, anonymous } = await submitterAccess(runtime, ctx, ctx.body);
             const created = await runtime.service.createTicket(access, {
@@ -351,7 +386,7 @@ export function createEndpoints(runtimeFor: (context: AuthContext) => HelpdeskRu
 
     getHelpdeskCustomerTicket: createAuthEndpoint(
       "/helpdesk/customer/ticket/get",
-      { method: "GET", query: z.object({ ...tenant, ticketId: id }) },
+      { method: "GET", metadata, query: z.object({ ...tenant, ticketId: id }) },
       async (ctx) =>
         ctx.json(
           await asCustomer(ctx, ctx.query.organizationId, async (service, access) =>
@@ -362,12 +397,12 @@ export function createEndpoints(runtimeFor: (context: AuthContext) => HelpdeskRu
 
     listHelpdeskCustomerTickets: createAuthEndpoint(
       "/helpdesk/customer/ticket/list",
-      { method: "GET", query: z.object({ ...tenant, ...page }).prefault({}) },
+      { method: "GET", metadata, query: z.object({ ...tenant, ...page }).prefault({}) },
       async (ctx) =>
         ctx.json(
           await asCustomer(ctx, ctx.query.organizationId, async (service, access) => {
             const { limit, cursor } = ctx.query;
-            const query = { limit, cursor, sortBy: "updatedAt", order: "desc" } as const;
+            const query = { limit, cursor, sortBy: "createdAt", order: "desc" } as const;
             return mapPage(await service.listTickets(access, query), toCustomerTicket);
           }),
         ),
@@ -375,7 +410,7 @@ export function createEndpoints(runtimeFor: (context: AuthContext) => HelpdeskRu
 
     listHelpdeskCustomerConversations: createAuthEndpoint(
       "/helpdesk/customer/conversation/list",
-      { method: "GET", query: z.object({ ...tenant, ...page, ticketId: id }) },
+      { method: "GET", metadata, query: z.object({ ...tenant, ...page, ticketId: id }) },
       async (ctx) =>
         ctx.json(
           await asCustomer(ctx, ctx.query.organizationId, async (service, access) =>
@@ -388,6 +423,7 @@ export function createEndpoints(runtimeFor: (context: AuthContext) => HelpdeskRu
       "/helpdesk/customer/message/send",
       {
         method: "POST",
+        metadata,
         body: z.object({
           ...tenant,
           conversationId: id,
@@ -410,6 +446,7 @@ export function createEndpoints(runtimeFor: (context: AuthContext) => HelpdeskRu
       "/helpdesk/customer/message/list",
       {
         method: "GET",
+        metadata,
         query: z.object({ ...tenant, ...page, conversationId: id, order: order.default("asc") }),
       },
       async (ctx) =>
@@ -441,13 +478,13 @@ export function createEndpoints(runtimeFor: (context: AuthContext) => HelpdeskRu
       },
       async (ctx) =>
         ctx.json(
-          await respond(async () => {
+          await respond(ctx, async () => {
             const runtime = runtimeFor(ctx.context);
             const { organizationId, email, name, ...input } = ctx.body;
             const scope = await publicScope(runtime, organizationId);
             const { contact } = await runtime.repository.contacts.findOrCreate(
               scope,
-              emailContact({ email, name }),
+              await emailContact({ email, name }),
             );
             return runtime.service.createTicket(
               { scope, actor: { type: "customer", contactId: contact.id } },
@@ -470,7 +507,7 @@ export function createEndpoints(runtimeFor: (context: AuthContext) => HelpdeskRu
       },
       async (ctx) =>
         ctx.json(
-          await respond(async () => {
+          await respond(ctx, async () => {
             const runtime = runtimeFor(ctx.context);
             const { organizationId, ...input } = ctx.body;
             const scope = await publicScope(runtime, organizationId);
@@ -492,7 +529,7 @@ export function createEndpoints(runtimeFor: (context: AuthContext) => HelpdeskRu
       { method: "POST", body: z.object({ ...tenant, ticketId: id }) },
       async (ctx) =>
         ctx.json(
-          await respond(async () => {
+          await respond(ctx, async () => {
             const runtime = runtimeFor(ctx.context);
             const scope = await publicScope(runtime, ctx.body.organizationId);
             return {
@@ -507,7 +544,7 @@ export function createEndpoints(runtimeFor: (context: AuthContext) => HelpdeskRu
       { method: "POST", body: z.object({ ...tenant, ticketId: id }) },
       async (ctx) =>
         ctx.json(
-          await respond(async () => {
+          await respond(ctx, async () => {
             const runtime = runtimeFor(ctx.context);
             const scope = await publicScope(runtime, ctx.body.organizationId);
             await runtime.service.revokeAccessTokens(scope, ctx.body.ticketId);
@@ -522,7 +559,10 @@ export function createEndpoints(runtimeFor: (context: AuthContext) => HelpdeskRu
         method: "POST",
         body: z.object({ limit: z.number().int().min(1).max(1000).default(100) }).prefault({}),
       },
-      async (ctx) => ctx.json(await runtimeFor(ctx.context).dispatcher.sweep(ctx.body.limit)),
+      async (ctx) =>
+        ctx.json(
+          await respond(ctx, () => runtimeFor(ctx.context).dispatcher.sweep(ctx.body.limit)),
+        ),
     ),
 
     /** Permanently deletes an organization's helpdesk. Call it after deleting the organization. */
@@ -530,7 +570,7 @@ export function createEndpoints(runtimeFor: (context: AuthContext) => HelpdeskRu
       { method: "POST", body: z.object({ organizationId: id }) },
       async (ctx) =>
         ctx.json(
-          await respond(async () => {
+          await respond(ctx, async () => {
             const { repository } = runtimeFor(ctx.context);
             const scope = { type: "organization", id: ctx.body.organizationId } as const;
             await repository.transaction((tx) => tx.purge(scope));
@@ -541,8 +581,21 @@ export function createEndpoints(runtimeFor: (context: AuthContext) => HelpdeskRu
   };
 }
 
-/** Turns domain errors into Better Auth errors. Everything else becomes an opaque 500. */
-async function respond<T>(run: () => Promise<T>): Promise<T> {
+/**
+ * Runs an operation and turns domain errors into Better Auth errors. Everything else
+ * becomes an opaque 500.
+ */
+async function respond<T>(
+  { context }: { context: AuthContext },
+  run: () => Promise<T>,
+): Promise<T> {
+  // Our own transaction could not join the host's: SQLite would wait for itself forever, and
+  // elsewhere the ticket would survive the host's rollback.
+  if ((await getCurrentAdapter(context.adapter)) !== context.adapter) {
+    throw new Error(
+      "[helpdesk] Called inside a Better Auth transaction. Call it afterwards, for example from an `after` database hook.",
+    );
+  }
   try {
     return await run();
   } catch (error) {
@@ -566,12 +619,12 @@ const mapPage = <T, U>(page: Page<T>, map: (item: T) => U): Page<U> => ({
 
 // What customers may see. Allow-lists, so a new domain field stays private by default.
 
-const toCustomerTicket = ({ id, subject, status, createdAt, updatedAt, closedAt }: Ticket) => ({
+/** Without `updatedAt`, which would reveal when an internal note was written. */
+const toCustomerTicket = ({ id, subject, status, createdAt, closedAt }: Ticket) => ({
   id,
   subject,
   status,
   createdAt,
-  updatedAt,
   closedAt,
 });
 const toCustomerConversation = ({ id, ticketId, channel, createdAt }: Conversation) => ({

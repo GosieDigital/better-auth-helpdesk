@@ -25,6 +25,8 @@ export async function createAuth(
     ...overrides,
     plugins: [organization({ teams: { enabled: true } }), helpdesk(options)],
   });
+  // Surfaces a configuration the plugin refuses.
+  await auth.$context;
   await (await getMigrations(auth.options)).runMigrations();
   return auth;
 }

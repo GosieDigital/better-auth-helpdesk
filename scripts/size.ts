@@ -1,7 +1,7 @@
 import { Glob } from "bun";
 
 // Measures the build and fails when it outgrows its budget. Run after `bun run build`.
-const BUDGET_GZIP_BYTES = { "index.js": 11_000, "client.js": 700 };
+const BUDGET_GZIP_BYTES = { "index.js": 11_500, "client.js": 700 };
 
 const kib = (bytes: number) => `${(bytes / 1024).toFixed(1)} KiB`;
 let failed = false;

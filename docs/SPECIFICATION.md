@@ -30,37 +30,37 @@ receiving, live chat, attachments, macros, automations, SLAs, search, analytics 
 Each is proved by the named test file. "contract" is `tests/repository-contract.ts`, which runs on SQLite
 (random and serial ids) and PostgreSQL.
 
-| Criterion | Proof |
-|---|---|
-| The package builds, imports and initializes from its tarball on Node.js | `scripts/package-smoke.sh` |
-| Public types resolve without hoisting, in NodeNext and bundler resolution | `tests/package/types.ts` |
-| Single-tenant mode works without the organization plugin and creates none of its tables | `single-tenant.test.ts` |
-| Organization mode needs the plugin, says so clearly, and adds no duplicate tables | `organization.test.ts` |
-| Cross-tenant reads and writes are rejected in every agent operation | `organization.test.ts`, contract |
-| Client-supplied organization ids grant nothing and reveal nothing | `organization.test.ts` |
-| Operations without session, role or permission are rejected | `single-tenant.test.ts` |
-| Customers work without an account; a token opens one ticket only | `customers.test.ts` |
-| Internal notes and internal fields never reach customers | `customers.test.ts` |
-| Before hooks reject, and nothing is written | `single-tenant.test.ts` |
-| After hooks cannot affect committed results; failures retry, then die visibly | `events.test.ts` |
-| Data and events are stored atomically where the adapter has transactions | `events.test.ts`, contract |
-| Concurrent writers do not overwrite each other | `single-tenant.test.ts`, contract |
-| Idempotent requests create one record, also when they race | `single-tenant.test.ts`, `postgres.integration.ts` |
-| Every supported Better Auth version passes the whole suite | `scripts/compat.sh` |
+| Criterion                                                                               | Proof                                              |
+| --------------------------------------------------------------------------------------- | -------------------------------------------------- |
+| The package builds, imports and initializes from its tarball on Node.js                 | `scripts/package-smoke.sh`                         |
+| Public types resolve without hoisting, in NodeNext and bundler resolution               | `tests/package/types.ts`                           |
+| Single-tenant mode works without the organization plugin and creates none of its tables | `single-tenant.test.ts`                            |
+| Organization mode needs the plugin, says so clearly, and adds no duplicate tables       | `organization.test.ts`                             |
+| Cross-tenant reads and writes are rejected in every agent operation                     | `organization.test.ts`, contract                   |
+| Client-supplied organization ids grant nothing and reveal nothing                       | `organization.test.ts`                             |
+| Operations without session, role or permission are rejected                             | `single-tenant.test.ts`                            |
+| Customers work without an account; a token opens one ticket only                        | `customers.test.ts`                                |
+| Internal notes and internal fields never reach customers                                | `customers.test.ts`                                |
+| Before hooks reject, and nothing is written                                             | `single-tenant.test.ts`                            |
+| After hooks cannot affect committed results; failures retry, then die visibly           | `events.test.ts`                                   |
+| Data and events are stored atomically where the adapter has transactions                | `events.test.ts`, contract                         |
+| Concurrent writers do not overwrite each other                                          | `single-tenant.test.ts`, contract                  |
+| Idempotent requests create one record, also when they race                              | `single-tenant.test.ts`, `postgres.integration.ts` |
+| Every supported Better Auth version passes the whole suite                              | `scripts/compat.sh`                                |
 
 ## Implementation tasks
 
 The build order and its dependencies, kept as a map of the code. All are done.
 
-| # | Task | Depends on | Done when |
-|---|---|---|---|
-| 1 | Toolchain, package exports, CI | – | `bun run check` runs from a fresh checkout |
-| 2 | Scope, permissions, errors, entities (`core/`) | 1 | Types compile; roles resolve in constant time |
-| 3 | Repository contract and default implementation | 2 | Contract suite passes on SQLite and PostgreSQL |
-| 4 | Domain service | 3 | All rules enforced without Better Auth imports |
-| 5 | Outbox dispatcher, hooks | 3 | Retry, lease and dead-letter tests pass |
-| 6 | Schema, access resolution, endpoints | 4, 5 | Tenant and permission tests pass |
-| 7 | Customer endpoints and access tokens | 6 | Token isolation tests pass |
-| 8 | Client plugin | 6 | Typed calls work over HTTP |
-| 9 | Compatibility, packaging, size, benchmarks | 8 | All release suites pass |
-| 10 | Independent review, documentation | 9 | Findings fixed or documented |
+| #   | Task                                           | Depends on | Done when                                      |
+| --- | ---------------------------------------------- | ---------- | ---------------------------------------------- |
+| 1   | Toolchain, package exports, CI                 | –          | `bun run check` runs from a fresh checkout     |
+| 2   | Scope, permissions, errors, entities (`core/`) | 1          | Types compile; roles resolve in constant time  |
+| 3   | Repository contract and default implementation | 2          | Contract suite passes on SQLite and PostgreSQL |
+| 4   | Domain service                                 | 3          | All rules enforced without Better Auth imports |
+| 5   | Outbox dispatcher, hooks                       | 3          | Retry, lease and dead-letter tests pass        |
+| 6   | Schema, access resolution, endpoints           | 4, 5       | Tenant and permission tests pass               |
+| 7   | Customer endpoints and access tokens           | 6          | Token isolation tests pass                     |
+| 8   | Client plugin                                  | 6          | Typed calls work over HTTP                     |
+| 9   | Compatibility, packaging, size, benchmarks     | 8          | All release suites pass                        |
+| 10  | Independent review, documentation              | 9          | Findings fixed or documented                   |
