@@ -18,7 +18,7 @@ export interface HelpdeskEventData {
   /** The tickets of the source belong to the target now. */
   "contact.merged": { sourceId: string; targetId: string };
   "contact.deleted": { contactId: string; mode: ContactDeletionMode };
-  /** Somebody read the first page of an export. */
+  /** Somebody read a page of an export. */
   "contact.exported": { contactId: string };
   /** An agent wrote a message. Check `visibility` before notifying a customer. */
   "message.sent": MessageEventData;
@@ -26,7 +26,6 @@ export interface HelpdeskEventData {
   "message.received": MessageEventData;
 }
 
-/** Merged by an agent, or by a customer who proved to own the address. */
 export type ContactDeletionMode = "anonymize" | "erase";
 
 export interface MessageEventData {

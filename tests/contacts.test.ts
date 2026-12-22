@@ -272,6 +272,26 @@ describe("contacts", () => {
       expect(await messages(source.conversationId)).toHaveLength(1);
     });
 
+    test("a mail that is being filed during the merge gets a contact of its own", async () => {
+      let meanwhile = async () => {};
+      await start({
+        customers: { allowAnonymous: true },
+        hooks: { beforeTicketCreate: () => meanwhile() },
+      });
+      const { ticket } = await visitor();
+      const { email } = await get(ticket.contactId);
+      const target = await visitor();
+      meanwhile = async () => {
+        meanwhile = async () => {};
+        await merge(ticket.contactId, target.ticket.contactId);
+      };
+      const late = await auth.api.ingestHelpdeskTicket({
+        body: { email, subject: "S", body: "B" },
+      });
+      expect(late.ticket.contactId).not.toBe(ticket.contactId);
+      expect(await get(late.ticket.contactId)).toMatchObject({ email, mergedIntoId: null });
+    });
+
     test("does not reach into another organization", async () => {
       const multi = await createAuth({ tenancy: "organization" });
       const [acme, globex] = [
@@ -336,6 +356,13 @@ describe("contacts", () => {
       await merge(ticket.contactId, (await visitor()).ticket.contactId);
       const again = await auth.api.ingestHelpdeskTicket({ body: mail });
       expect(again.ticket.id).toBe(ticket.id);
+      await auth.api.deleteHelpdeskContact({
+        body: { contactId: again.ticket.contactId, mode: "anonymize" },
+        headers: boss.headers,
+      });
+      const body = { ...mail, issueAccessToken: true };
+      const { accessToken, ...afterwards } = await auth.api.ingestHelpdeskTicket({ body });
+      expect([afterwards.ticket.id, accessToken]).toEqual([ticket.id, null]);
       const { items } = await auth.api.listHelpdeskContacts({
         query: { email: mail.email },
         headers: boss.headers,

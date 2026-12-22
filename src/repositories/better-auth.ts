@@ -445,9 +445,9 @@ function build(
 
     async forgetUser(userId) {
       for (const [model, field] of [
+        [MODELS.contact, "userId"],
         [MODELS.ticket, "assigneeId"],
         [MODELS.message, "authorUserId"],
-        [MODELS.contact, "userId"],
       ] as const) {
         await db.updateMany({ model, where: [is(field, userId)], update: { [field]: null } });
       }

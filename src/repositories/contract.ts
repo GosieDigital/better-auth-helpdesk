@@ -176,7 +176,7 @@ export interface HelpdeskRepository {
 
   /**
    * *System.* Removes the id of a deleted user from every scope: their tickets become
-   * unassigned, their messages and contacts stay without it.
+   * unassigned, their messages and contacts stay without it. No `version` changes.
    */
   forgetUser(userId: string): Promise<void>;
 }

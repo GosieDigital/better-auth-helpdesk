@@ -72,7 +72,7 @@ export function helpdesk(options: HelpdeskOptions = {}) {
                 // The database does this only where it has foreign keys, and enforces them.
                 after: async ({ id }) => {
                   try {
-                    await repository.forgetUser(id);
+                    await repository.transaction((tx) => tx.forgetUser(id));
                   } catch (error) {
                     // The user is gone already. There is nothing to abort.
                     context.logger.error("[helpdesk] Could not forget a deleted user", error);
@@ -91,7 +91,6 @@ export function helpdesk(options: HelpdeskOptions = {}) {
     rateLimit: [
       { pathMatcher: (path) => path === "/helpdesk/customer/ticket/create", window: 60, max: 5 },
       { pathMatcher: (path) => path === "/helpdesk/customer/message/send", window: 60, max: 20 },
-      // Sends a mail.
     ],
     $ERROR_CODES: HELPDESK_ERROR_CODES,
     options,

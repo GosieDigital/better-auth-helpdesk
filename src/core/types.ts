@@ -25,7 +25,10 @@ export interface Ticket {
   assigneeId: string | null;
   /** Better Auth organization team id. Always null in single-tenant mode. */
   teamId: string | null;
-  /** Increments on every write to the ticket, new messages and conversations included. */
+  /**
+   * Increments when somebody changes the ticket or adds a message or conversation. Not when its
+   * assignee is deleted, or its contact merged.
+   */
   version: number;
   createdAt: Date;
   updatedAt: Date;
@@ -64,7 +67,7 @@ export interface Contact {
   emailVerified: boolean;
   name: string | null;
   userId: string | null;
-  /** Increments on every write to the contact, and when a ticket or token is made for it. */
+  /** Increments when somebody changes the contact. Not when a ticket or token is made for it. */
   version: number;
   /** Set on a merged contact: the one that has its tickets now. */
   mergedIntoId: string | null;

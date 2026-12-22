@@ -245,7 +245,7 @@ export function createHelpdeskService(deps: ServiceDeps) {
     // without one it leaves an id behind that nobody removes any more.
     const result = await write.catch((error: unknown) => ({ error }));
     if (!(await directory.userId(assigneeId))) {
-      await repository.forgetUser(assigneeId);
+      await repository.transaction((tx) => tx.forgetUser(assigneeId));
       throw new HelpdeskError("INVALID_ASSIGNEE");
     }
     if ("error" in result) throw result.error;
@@ -597,7 +597,11 @@ export function createHelpdeskService(deps: ServiceDeps) {
       if (sender === undefined || idempotencyKey === undefined) return null;
       const key = await toSenderKey(scope, sender, idempotencyKey);
       const ticket = await repository.tickets.findByDedupeKey(scope, key);
-      return ticket && replayTicket(scope, ticket, key, issueAccessToken);
+      if (!ticket) return null;
+      // Nobody gets a token for an anonymized contact. An error would only be sent again.
+      const contact =
+        issueAccessToken && (await repository.contacts.findById(scope, ticket.contactId));
+      return replayTicket(scope, ticket, key, contact ? !contact.deletedAt : false);
     },
 
     async issueAccessToken(scope: HelpdeskScope, ticketId: string): Promise<string> {

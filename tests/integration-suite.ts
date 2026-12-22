@@ -481,7 +481,7 @@ export function integrationSuite(
 
     test("a transaction that lost a deadlock runs again, and its event is stored once", async () => {
       const store = await repository();
-      const { api, contact, file, merge } = await desk();
+      const { contact } = await desk();
       const [a, b] = [await contact(), await contact()];
       const scope = { type: "instance", id: "default" } as const;
       // Each locks one contact, waits, and wants the other one: the order we never use ourselves.
@@ -494,13 +494,22 @@ export function integrationSuite(
           both[turn]?.resolve();
           await Promise.race([both[1 - turn]?.promise, Bun.sleep(200)]);
           await tx.contacts.lock(scope, second);
+          await tx.outbox.append(scope, {
+            event: { type: "ticket.closed", data: { ticketId: first } },
+            actor: { type: "agent", id: "u1" },
+            occurredAt: new Date(),
+            availableAt: new Date("2020-01-01"),
+            attempts: 0,
+          });
         });
       await Promise.all([lock(a.id, b.id, 0), lock(b.id, a.id, 1)]);
       // SQLite runs one transaction after the other, so there is nothing to repeat.
       expect(runs).toBe(name.includes("SQLite") ? 2 : 3);
-      await file(a.id);
-      await merge(a.id, b.id);
-      expect(api).toBeDefined();
+      const stored = (await store.outbox.due(new Date(), 100)).filter(
+        ({ event }) => event.type === "ticket.closed" && [a.id, b.id].includes(event.data.ticketId),
+      );
+      expect(stored).toHaveLength(2);
+      for (const record of stored) await store.outbox.complete(record);
     });
 
     test("a user who is deleted while they get a ticket does not stay on it", async () => {
