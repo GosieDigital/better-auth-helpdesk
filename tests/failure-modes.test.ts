@@ -189,3 +189,35 @@ describe("found in the 0.0.1 correctness review", () => {
     expect(row?.key.length).toBeLessThanOrEqual(191);
   });
 });
+
+describe("found in the 0.0.2 reliability review", () => {
+  test("a duplicate that loses the race to a close still gets the stored message", async () => {
+    let race: (() => Promise<unknown>) | undefined;
+    const { auth, database } = await tampered((repository) => repository, {
+      hooks: {
+        async beforeMessageSend() {
+          const run = race;
+          race = undefined;
+          await run?.();
+        },
+      },
+    });
+    const { headers } = await signUp(auth);
+    const { ticket, conversation } = await auth.api.ingestHelpdeskTicket({ body: mail });
+    const reply = () =>
+      auth.api.ingestHelpdeskMessage({
+        body: { conversationId: conversation.id, body: "Hi", idempotencyKey: "message-id-2" },
+      });
+    let first: Awaited<ReturnType<typeof reply>> | undefined;
+    race = async () => {
+      first = await reply();
+      await auth.api.updateHelpdeskTicket({
+        body: { ticketId: ticket.id, status: "closed" },
+        headers,
+      });
+    };
+    const second = await reply();
+    expect(second.message.id).toBe(first?.message.id as string);
+    expect(database.query("SELECT * FROM helpdeskMessage").all()).toHaveLength(2);
+  });
+});

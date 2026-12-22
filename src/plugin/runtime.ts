@@ -5,6 +5,7 @@ import type { HelpdeskScope } from "../core/scope.js";
 import { createHelpdeskService } from "../core/service.js";
 import { createDispatcher } from "../events/dispatcher.js";
 import { createBetterAuthRepository } from "../repositories/better-auth.js";
+import { idFormat, SINGLE_LINE } from "../shared/ids.js";
 import type { HelpdeskOptions } from "./options.js";
 
 export type HelpdeskRuntime = ReturnType<typeof createRuntime>;
@@ -27,7 +28,8 @@ export function createRuntime(options: HelpdeskOptions, context: AuthContext) {
   const logError = (message: string, error: unknown) =>
     logger.error(`[helpdesk] ${message}`, error);
 
-  const repository = options.repository ?? createBetterAuthRepository(adapter);
+  const ids = idFormat(context.options.advanced?.database?.generateId);
+  const repository = options.repository ?? createBetterAuthRepository(adapter, ids);
   const dispatcher = createDispatcher({
     repository,
     hooks: options.hooks ?? {},
@@ -115,6 +117,9 @@ export function createRuntime(options: HelpdeskOptions, context: AuthContext) {
     service,
     findMembership,
     permissionsOf,
+    logError,
+    /** A custom repository has ids of its own, about which nothing is known. */
+    ids: options.repository ? SINGLE_LINE : ids,
     /** Null if the organization does not exist. */
     async findOrganizationScope(organizationId: string): Promise<HelpdeskScope | null> {
       const organization = await adapter.findOne<{ id: string }>({

@@ -27,7 +27,7 @@ export function helpdesk(options: HelpdeskOptions = {}) {
     init(context) {
       const { agents, tenancy, requireTransactions } = options;
       if (tenancy === "organization" && !context.hasPlugin("organization")) {
-        fail('tenancy "organization" needs the organization() plugin in your Better Auth config');
+        fail('tenancy "organization" needs the organization() plugin');
       }
       if (
         tenancy !== "organization" &&
@@ -36,19 +36,29 @@ export function helpdesk(options: HelpdeskOptions = {}) {
         !context.hasPlugin("admin")
       ) {
         context.logger.warn(
-          "[helpdesk] Nobody can work in this helpdesk. Set agents.userIds, agents.resolveRoles, or add the admin() plugin.",
+          "[helpdesk] Nobody is an agent. Set agents.userIds, agents.resolveRoles, or add the admin() plugin.",
         );
       }
-      if (reusesIds(context)) {
+      const database = databaseOf(context.adapter);
+      // There, Better Auth creates serial keys without AUTOINCREMENT.
+      if (
+        database === "kysely:sqlite" &&
+        context.options.advanced?.database?.generateId === "serial"
+      ) {
         fail(
-          'generateId "serial" on SQLite reuses the id of a deleted user or organization, and the next one would inherit its tickets. Use another generateId',
+          'generateId "serial" on SQLite reuses the ids of deleted users, and the next user would inherit their tickets',
         );
       }
       if (!runtimeFor(context).repository.capabilities.transactions) {
-        const message =
-          "The storage adapter does not support transactions, so a failure can leave partial writes";
+        const message = "The adapter has no transactions, so a failure can leave partial writes";
         if (requireTransactions) fail(message);
         context.logger.warn(`[helpdesk] ${message}. See docs/DATABASE-DESIGN.md.`);
+      }
+      // There, Prisma looks for the row and then updates it by id alone, without our guard.
+      if (database === "prisma:mysql" && !options.repository) {
+        context.logger.warn(
+          "[helpdesk] Prisma on MySQL lets concurrent updates overwrite each other. See docs/DATABASE-DESIGN.md.",
+        );
       }
     },
     schema: (options.repository
@@ -64,11 +74,8 @@ export function helpdesk(options: HelpdeskOptions = {}) {
   } satisfies BetterAuthPlugin;
 }
 
-/** Better Auth creates SQLite's serial keys without AUTOINCREMENT. Drizzle and Prisma do not. */
-function reusesIds({ adapter, options }: AuthContext): boolean {
-  return (
-    options.advanced?.database?.generateId === "serial" &&
-    adapter.id === "kysely" &&
-    (adapter.options as { type?: unknown } | undefined)?.type === "sqlite"
-  );
+/** For example "kysely:sqlite" or "prisma:mysql". */
+function databaseOf({ id, options }: AuthContext["adapter"]): string {
+  const { type, provider } = (options ?? {}) as { type?: unknown; provider?: unknown };
+  return `${id}:${provider ?? type}`;
 }

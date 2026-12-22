@@ -1,4 +1,4 @@
-import type { Database } from "bun:sqlite";
+import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
 import { APIError } from "better-auth/api";
 import { codeOf, createAuth, createOrganization, http, signUp } from "./harness.js";
@@ -166,5 +166,49 @@ describe("found in the 0.0.1 security review", () => {
     await auth.api.createHelpdeskCustomerTicket({ body: { subject: "S", body: "B" }, headers });
     const { items } = await auth.api.listHelpdeskContacts({ query: {}, headers });
     expect(items.map((contact) => contact.name)).toContain("Eve Bcc: x@example.com");
+  });
+});
+
+describe("found in the 0.0.2 reliability review", () => {
+  test("a visitor's token stops working when the organization is deleted", async () => {
+    const auth = await createAuth({
+      tenancy: "organization",
+      customers: { allowAnonymous: true, canSubmit: () => true },
+    });
+    const org = await createOrganization(auth, "acme");
+    const other = await createOrganization(auth, "other");
+    const file = (organizationId: string) =>
+      auth.api.createHelpdeskCustomerTicket({
+        body: { organizationId, email: "v@example.com", subject: "S", body: "B" },
+      });
+    const [mine, theirs] = [await file(org.id), await file(other.id)];
+    const read = ({ ticket, accessToken }: Awaited<ReturnType<typeof file>>) =>
+      auth.api.getHelpdeskCustomerTicket({
+        query: { ticketId: ticket.id },
+        headers: new Headers({ "x-helpdesk-token": accessToken ?? "" }),
+      });
+    expect((await read(mine)).id).toBe(mine.ticket.id);
+    // Before the host has called purgeHelpdeskOrganization.
+    await auth.api.deleteOrganization({
+      body: { organizationId: org.id },
+      headers: org.owner.headers,
+    });
+    expect(await codeOf(read(mine))).toBe("HELPDESK_UNAUTHORIZED");
+    expect((await read(theirs)).id).toBe(theirs.ticket.id);
+  });
+
+  test("a token of the other tenancy mode is refused", async () => {
+    const database = new Database(":memory:");
+    const customers = { allowAnonymous: true };
+    const single = await createAuth({ customers }, { database });
+    const { ticket, accessToken } = await single.api.createHelpdeskCustomerTicket({
+      body: { email: "v@example.com", subject: "S", body: "B" },
+    });
+    const multi = await createAuth({ customers, tenancy: "organization" }, { database });
+    const read = multi.api.getHelpdeskCustomerTicket({
+      query: { ticketId: ticket.id },
+      headers: new Headers({ "x-helpdesk-token": accessToken ?? "" }),
+    });
+    expect(await codeOf(read)).toBe("HELPDESK_UNAUTHORIZED");
   });
 });

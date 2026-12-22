@@ -45,7 +45,9 @@ export async function customerAccess(
   const token = ctx.headers?.get(TOKEN_HEADER);
   if (token) {
     const access = await runtime.service.accessFromToken(token);
-    if (!access) throw new HelpdeskError("HELPDESK_UNAUTHORIZED");
+    // The organization may be deleted and its helpdesk not purged yet.
+    const live = access && (await requestedScope(runtime, access.scope.id));
+    if (!live || live.type !== access.scope.type) throw new HelpdeskError("HELPDESK_UNAUTHORIZED");
     return access;
   }
   // Not the cookie cache: a revoked session must stop working at once.

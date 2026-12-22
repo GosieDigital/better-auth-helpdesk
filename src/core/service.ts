@@ -101,7 +101,7 @@ export function createHelpdeskService(deps: ServiceDeps) {
     try {
       return await run();
     } catch (error) {
-      if (error instanceof HelpdeskError) throw error;
+      // Any error: the winner may have been followed by a change that now rejects this one.
       const winner = await replay();
       if (winner) return winner;
       throw error;
