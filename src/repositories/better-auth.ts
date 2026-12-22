@@ -273,32 +273,6 @@ function build(
         const idsOf = async (model: string, where: Where[]) =>
           (await db.findMany<Row>({ model, where, limit: BATCH })).map((row) => String(row.id));
         await db.deleteMany({ model: MODELS.accessToken, where: mine });
-        // We never leave a ticket with a merged contact, but 0.0.2 files for them if it still runs.
-        for (let after: string | undefined; ; ) {
-          const merged = await db.findMany<Row>({
-            model: MODELS.contact,
-            where: [
-              ...scopeWhere(scope),
-              is("mergedIntoId", id),
-              ...(after ? [{ field: "id", operator: "gt", value: after } as const] : []),
-            ],
-            sortBy: { field: "id", direction: "asc" },
-            limit: BATCH,
-          });
-          after = merged.at(-1)?.id;
-          if (after === undefined) break;
-          await db.updateMany({
-            model: MODELS.ticket,
-            where: [
-              ...scopeWhere(scope),
-              isIn(
-                "contactId",
-                merged.map((row) => String(row.id)),
-              ),
-            ],
-            update: { contactId: id },
-          });
-        }
         for (;;) {
           const tickets = await idsOf(MODELS.ticket, mine);
           if (tickets.length === 0) break;

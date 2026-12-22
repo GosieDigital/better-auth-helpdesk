@@ -125,10 +125,11 @@ export interface HelpdeskRepository {
      */
     anonymize(scope: HelpdeskScope, id: string, now: Date): Promise<number | null>;
     /**
-     * Permanently deletes the contact, those merged into it, and the tickets of all of them with
-     * everything in them. Returns how many had been merged into it, or null if it does not exist or is
+     * Permanently deletes the contact, those merged into it, and its tickets with everything
+     * in them. Returns how many had been merged into it, or null if it does not exist or is
      * merged itself. Do not rely on cascading foreign
      * keys, and lock the tickets before you look for their messages: some may be on their way.
+     * Tickets that are still with a merged contact are not covered: move them first.
      */
     erase(scope: HelpdeskScope, id: string): Promise<number | null>;
     findByIdentityKey(scope: HelpdeskScope, identityKey: string): Promise<Contact | null>;

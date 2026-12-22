@@ -6,7 +6,7 @@
 
 |                     | ESM      | Minified | Gzip     | Budget   |
 | ------------------- | -------- | -------- | -------- | -------- |
-| `index.js` (server) | 96.4 KiB | 54.5 KiB | 15.8 KiB | 16.1 KiB |
+| `index.js` (server) | 96.0 KiB | 54.4 KiB | 15.9 KiB | 16.1 KiB |
 | `client.js`         | 1.1 KiB  | 0.8 KiB  | 0.3 KiB  | 0.7 KiB  |
 
 Type declarations: 165.0 KiB. No CommonJS output ([why](DECISIONS/0006-dependencies-and-esm.md)).
@@ -18,7 +18,7 @@ Type declarations: 165.0 KiB. No CommonJS output ([why](DECISIONS/0006-dependenc
 | Packages added to an application that has Better Auth | 1, this one: `zod` and `better-call` are already there |
 
 The server budget was 11,000 bytes for 0.0.1, then 11,500 after its reviews. 0.0.3 raised it to 16,500 for restricted
-agents, ticket numbers and the contact lifecycle: 4.7 KiB more, measured when they were finished.
+agents, ticket numbers and the contact lifecycle: 4.8 KiB more, measured when they were finished.
 
 A build takes about 0.3 seconds.
 

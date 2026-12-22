@@ -143,8 +143,20 @@ export function createDispatcher(deps: DispatcherDeps) {
 /** 10s, 20s, 40s ... capped at one hour. */
 const backoffMs = (attempts: number) => Math.min(5000 * 2 ** attempts, 3_600_000);
 
-/** Not the message: it may name a person, and would outlive their deletion. The log has it. */
+/**
+ * Its name and code. Not the message: it may name a person, and would outlive their deletion.
+ * The log has it. Anybody can throw anything, so what does not look like a name or code is left out.
+ */
 function kindOf(error: unknown): string {
-  const { name, code } = Object(error);
-  return [name ?? typeof error, code].filter(Boolean).join(" ");
+  try {
+    const { name, code } = error as { name?: unknown; code?: unknown };
+    const parts = error instanceof Error ? [name, code] : [];
+    return (
+      parts
+        .filter((part) => /^[\w.-]{1,64}$/.test(typeof part === "object" ? "" : `${part ?? ""}`))
+        .join(" ") || "unknown"
+    );
+  } catch {
+    return "unknown";
+  }
 }

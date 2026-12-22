@@ -442,15 +442,30 @@ describe("contacts", () => {
     });
 
     test("the error of a hook leaves no address behind", async () => {
-      const error = Object.assign(new Error("550 <gone@example.com> rejected"), {
-        code: "EENVELOPE",
-      });
+      const address = "gone@example.com";
+      const thrown: [unknown, string][] = [
+        [Object.assign(new Error(`550 <${address}>`), { code: "EENVELOPE" }), "Error EENVELOPE"],
+        [Object.assign(new TypeError(address), { code: `550 ${address}` }), "TypeError"],
+        [Object.assign(new Error("x"), { name: address, code: 550 }), "550"],
+        [Object.assign(new Error("x"), { code: { toString: () => address } }), "Error"],
+        [{ name: "Jane", email: address }, "unknown"],
+        [address, "unknown"],
+        [null, "unknown"],
+        [Object.defineProperty(new Error("x"), "name", { get: () => boom() }), "unknown"],
+      ];
+      const boom = () => {
+        throw new Error(address);
+      };
+      let error: unknown;
       await start({ hooks: { afterContactDelete: () => Promise.reject(error) } });
-      const { ticket } = await visitor("gone@example.com");
-      await remove(ticket.contactId, "erase");
       const { adapter } = await auth.$context;
-      const events = await adapter.findMany<{ lastError: string }>({ model: "helpdeskOutbox" });
-      expect(events.map(({ lastError }) => lastError)).toEqual(["Error EENVELOPE"]);
+      for (const [reason, stored] of thrown) {
+        error = reason;
+        await adapter.deleteMany({ model: "helpdeskOutbox", where: [] });
+        await remove((await visitor()).ticket.contactId, "erase");
+        const events = await adapter.findMany<{ lastError: string }>({ model: "helpdeskOutbox" });
+        expect(events.map(({ lastError }) => lastError)).toEqual([stored]);
+      }
     });
 
     test("has no default", async () => {

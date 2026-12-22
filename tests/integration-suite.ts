@@ -479,6 +479,64 @@ export function integrationSuite(
       expect((await store.messages.list(scope, query)).items).toEqual([]);
     });
 
+    test("deleting a contact covers what 0.0.2 filed for one that was merged into it", async () => {
+      // Under a merged contact, as 0.0.2 would leave it: with a token, and a reply on its way.
+      const store = await repository();
+      const { api, headers, contact, file, merge } = await desk();
+      const scope = { type: "instance", id: "default" } as const;
+      for (const mode of ["anonymize", "erase"] as const) {
+        const [source, target] = [await contact(), await contact()];
+        const { ticket } = await file(source.id);
+        await merge(source.id, target.id);
+        await store.tickets.reassignContact(scope, target.id, source.id);
+        const tokenHash = crypto.randomUUID();
+        await store.accessTokens.create(scope, {
+          tokenHash,
+          ticketId: ticket.id,
+          contactId: source.id,
+          expiresAt: new Date(Date.now() + 60_000),
+        });
+        const locked = Promise.withResolvers<void>();
+        const writing = store.transaction(async (tx) => {
+          await tx.tickets.update(scope, ticket.id, {});
+          locked.resolve();
+          await Bun.sleep(200);
+          const conversation = await tx.conversations.create(scope, {
+            ticketId: ticket.id,
+            contactId: source.id,
+            channel: "late",
+            createdAt: new Date(),
+          });
+          await tx.messages.create(scope, {
+            conversationId: conversation.id,
+            authorType: "contact",
+            authorUserId: null,
+            authorContactId: source.id,
+            visibility: "public",
+            body: "Late",
+            createdAt: new Date(),
+            dedupeKey: crypto.randomUUID(),
+          });
+          return conversation.id;
+        });
+        // SQLite has one connection, so nothing can happen in the middle of a transaction.
+        await (name.includes("SQLite") ? writing : locked.promise);
+        await api.deleteHelpdeskContact({ body: { contactId: target.id, mode }, headers });
+        const conversationId = await writing;
+        expect(await store.accessTokens.findByHash(tokenHash)).toBeNull();
+        const { items } = await store.messages.list(scope, {
+          conversationId,
+          limit: 5,
+          order: "asc",
+        });
+        const left = mode === "erase" ? 0 : 1;
+        expect(items).toHaveLength(left);
+        expect(await store.conversations.findById(scope, conversationId)).toEqual(
+          left ? expect.anything() : null,
+        );
+      }
+    });
+
     test("a transaction that lost a deadlock runs again, and its event is stored once", async () => {
       const store = await repository();
       const { contact } = await desk();

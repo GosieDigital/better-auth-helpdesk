@@ -64,7 +64,8 @@ public issue.
   provider and mail server have copied. Use `afterContactDelete` for your own copies.
 - Undelivered events stay in the outbox until they are delivered. They hold ids, no names and no text.
   Before 0.0.3 the `lastError` column also held the messages of your hooks' errors, which may name somebody. Clear those
-  once: `UPDATE helpdeskOutbox SET lastError = NULL`, with the names of your tables.
+  once: `UPDATE helpdeskOutbox SET lastError = NULL` on SQLite and MySQL, `UPDATE "helpdeskOutbox" SET "lastError" = NULL`
+  on PostgreSQL, with the names of your tables and columns.
 - After `anonymize`, a ticket that came by mail keeps a hash of the address together with the mail's `idempotencyKey`, so
   that a repeated mail is recognized. Whoever has the database and that key can test whether an address is the one.
   `erase` removes it.

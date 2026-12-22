@@ -52,7 +52,7 @@ PostgreSQL and MySQL, and Prisma on PostgreSQL.
 **After the first merge or deletion, no instance of 0.0.2 may write any more,** neither at that moment nor later. It does
 not know that a contact was merged or anonymized, and still files tickets for it. Such a ticket stays with the merged
 contact: its customer does not find it, and an export of the contact it was merged into does not contain it. Erasing that
-contact does delete it.
+contact does delete it, and both kinds of deletion end its access tokens.
 
 ### Going back to 0.0.2
 

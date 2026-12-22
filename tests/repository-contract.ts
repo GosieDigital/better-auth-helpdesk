@@ -532,10 +532,6 @@ export function repositoryContract(
           await tokenFor(scope, moved),
           await tokenFor(scope, { ...moved, contactId: contact.id }),
         ];
-        // 0.0.2 does not know merged contacts and files for them, for example after a rollback.
-        const stray = await ticketIn(scope, LONG_AGO, old.id);
-        const late = await messageBy(scope, stray);
-        tokens.push(await tokenFor(scope, stray));
         const kept = await ticketIn(scope);
         const theirs = await messageBy(scope, kept);
         const theirToken = await tokenFor(scope, kept);
@@ -548,8 +544,6 @@ export function repositoryContract(
         const inThread = (conversationId: string) =>
           repo.messages.list(scope, { conversationId, limit: 5, order: "asc" });
         expect((await inThread(message.conversationId)).items).toEqual([]);
-        expect(await repo.tickets.findById(scope, stray.id)).toBeNull();
-        expect((await inThread(late.message.conversationId)).items).toEqual([]);
         for (const token of tokens) expect(await repo.accessTokens.findByHash(token)).toBeNull();
 
         expect(await repo.tickets.findById(scope, kept.id)).toEqual(kept);

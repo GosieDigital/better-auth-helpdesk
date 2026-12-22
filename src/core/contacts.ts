@@ -216,6 +216,12 @@ export function createContactOperations(
       );
       const now = new Date();
       await commit(access, now, async (tx, emit) => {
+        // We never leave anything with a merged contact, but 0.0.2 files for them if it still runs.
+        // Before any read, for the reason that `erase` gives.
+        for (const { id } of merged) {
+          await tx.accessTokens.deleteByContact(scope, id);
+          if (mode === "erase") await tx.tickets.reassignContact(scope, id, contact.id);
+        }
         const deleted =
           mode === "erase"
             ? await tx.contacts.erase(scope, contact.id)
