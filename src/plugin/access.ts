@@ -1,8 +1,8 @@
 import type { GenericEndpointContext } from "better-auth";
 import { getAuthoritativeSessionFromCtx } from "better-auth/api";
+import { emailContact, normalizeEmail } from "../core/contacts.js";
 import { HelpdeskError } from "../core/errors.js";
 import type { HelpdeskScope } from "../core/scope.js";
-import { emailContact, normalizeEmail } from "../core/service.js";
 import type { Contact, HelpdeskAccess } from "../core/types.js";
 import { type HelpdeskRuntime, type HelpdeskUser, SINGLE_TENANT_SCOPE } from "./runtime.js";
 
@@ -19,6 +19,7 @@ export async function agentAccess(
   runtime: HelpdeskRuntime,
   session: { user: Record<string, unknown>; session: Record<string, unknown> },
   requestedOrganizationId: string | undefined,
+  { needsTeams = false }: { needsTeams?: boolean | undefined } = {},
 ): Promise<HelpdeskAccess> {
   const user = session.user as HelpdeskUser;
   let scope = SINGLE_TENANT_SCOPE;
@@ -33,7 +34,13 @@ export async function agentAccess(
   }
   const permissions = await runtime.permissionsOf(user, scope, role);
   if (permissions.size === 0) throw new HelpdeskError("HELPDESK_FORBIDDEN");
-  return { scope, actor: { type: "agent", userId: user.id, permissions } };
+  // Read for each request, so that leaving a team works at once. With `ticket:read` it changes
+  // nothing, except for a caller that asks for their teams.
+  const teamIds =
+    needsTeams || (permissions.has("ticket:read-team") && !permissions.has("ticket:read"))
+      ? await runtime.teamIdsOf(scope, user.id)
+      : new Set<string>();
+  return { scope, actor: { type: "agent", userId: user.id, permissions, teamIds } };
 }
 
 /** Access to a customer's existing tickets, by access token or by session. */
@@ -77,7 +84,12 @@ export async function submitterAccess(
     email?: string | undefined;
     name?: string | undefined;
   },
-): Promise<{ access: HelpdeskAccess; contact: Contact; anonymous: boolean }> {
+): Promise<{
+  scope: HelpdeskScope;
+  /** Separate, so that it can be repeated without asking `canSubmit` again. */
+  findContact: () => Promise<Contact>;
+  anonymous: boolean;
+}> {
   const { allowAnonymous = false, canSubmit } = runtime.options.customers ?? {};
   const session = await getAuthoritativeSessionFromCtx(ctx);
   const user = (session?.user ?? null) as HelpdeskUser | null;
@@ -92,17 +104,17 @@ export async function submitterAccess(
     : !runtime.organizationMode;
   if (!allowed) throw new HelpdeskError("SUBMISSION_NOT_ALLOWED");
 
-  const contact = user
-    ? await userContact(runtime, scope, user)
-    : (
-        await runtime.repository.contacts.findOrCreate(
-          scope,
-          await emailContact({ email, name: input.name }),
-        )
-      ).contact;
   return {
-    access: { scope, actor: { type: "customer", contactId: contact.id } },
-    contact,
+    scope,
+    findContact: async () =>
+      user
+        ? userContact(runtime, scope, user)
+        : (
+            await runtime.repository.contacts.findOrCreate(
+              scope,
+              await emailContact({ email, name: input.name }),
+            )
+          ).contact,
     anonymous: user === null,
   };
 }
@@ -119,9 +131,10 @@ async function userContact(
     // Better Auth allows line breaks here; a contact's name must be safe in a mail header.
     name: user.name?.replace(/\p{Cc}+/gu, " ").trim() || null,
   };
+  const identityKey = userIdentityKey(user.id);
   const { contact } = await repository.contacts.findOrCreate(scope, {
     ...current,
-    identityKey: userIdentityKey(user.id),
+    identityKey,
     userId: user.id,
     createdAt: new Date(),
   });
@@ -132,7 +145,13 @@ async function userContact(
   ) {
     return contact;
   }
-  return (await repository.contacts.update(scope, contact.id, current)) ?? contact;
+  const { version } = contact;
+  return (
+    (await repository.contacts.update(scope, contact.id, current, { version })) ??
+    // Another request was faster. It read the same account.
+    (await repository.contacts.findByIdentityKey(scope, identityKey)) ??
+    contact
+  );
 }
 
 /** The scope a caller names without proving membership. Grants nothing by itself. */

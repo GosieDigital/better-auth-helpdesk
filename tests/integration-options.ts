@@ -39,7 +39,7 @@ export const organizationOptions = (
     database,
     {
       tenancy: "organization",
-      agents: { roleMapping: { owner: "admin", admin: "agent", member: "viewer" } },
+      agents: { roleMapping: { owner: "admin", admin: "agent", member: "restricted" } },
       ...options,
     },
     generateId,

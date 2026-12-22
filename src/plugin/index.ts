@@ -2,6 +2,7 @@ import type { AuthContext, BetterAuthPlugin } from "better-auth";
 import { mergeSchema } from "better-auth/db";
 import { HELPDESK_ERROR_CODES } from "../core/errors.js";
 import { compileRoles, DEFAULT_ROLES } from "../core/permissions.js";
+import type { HelpdeskRepository } from "../repositories/contract.js";
 import { createEndpoints } from "./endpoints.js";
 import { assertOptions, fail, type HelpdeskOptions } from "./options.js";
 import { createRuntime, type HelpdeskRuntime } from "./runtime.js";
@@ -36,9 +37,11 @@ export function helpdesk(options: HelpdeskOptions = {}) {
         !context.hasPlugin("admin")
       ) {
         context.logger.warn(
-          "[helpdesk] Nobody is an agent. Set agents.userIds, agents.resolveRoles, or add the admin() plugin.",
+          "[helpdesk] Nobody is an agent. Set agents.userIds or agents.resolveRoles.",
         );
       }
+      const { repository } = runtimeFor(context);
+      assertRepository(repository);
       const database = databaseOf(context.adapter);
       // There, Better Auth creates serial keys without AUTOINCREMENT.
       if (
@@ -49,8 +52,9 @@ export function helpdesk(options: HelpdeskOptions = {}) {
           'generateId "serial" on SQLite reuses the ids of deleted users, and the next user would inherit their tickets',
         );
       }
-      if (!runtimeFor(context).repository.capabilities.transactions) {
-        const message = "The adapter has no transactions, so a failure can leave partial writes";
+      if (!repository.capabilities.transactions) {
+        const message =
+          "The adapter has no transactions, so a failure can leave partial writes, and contacts cannot be merged or deleted";
         if (requireTransactions) fail(message);
         context.logger.warn(`[helpdesk] ${message}. See docs/DATABASE-DESIGN.md.`);
       }
@@ -60,6 +64,25 @@ export function helpdesk(options: HelpdeskOptions = {}) {
           "[helpdesk] Prisma on MySQL lets concurrent updates overwrite each other. See docs/DATABASE-DESIGN.md.",
         );
       }
+      return {
+        options: {
+          databaseHooks: {
+            user: {
+              delete: {
+                // The database does this only where it has foreign keys, and enforces them.
+                after: async ({ id }) => {
+                  try {
+                    await repository.forgetUser(id);
+                  } catch (error) {
+                    // The user is gone already. There is nothing to abort.
+                    context.logger.error("[helpdesk] Could not forget a deleted user", error);
+                  }
+                },
+              },
+            },
+          },
+        },
+      };
     },
     schema: (options.repository
       ? {}
@@ -68,10 +91,36 @@ export function helpdesk(options: HelpdeskOptions = {}) {
     rateLimit: [
       { pathMatcher: (path) => path === "/helpdesk/customer/ticket/create", window: 60, max: 5 },
       { pathMatcher: (path) => path === "/helpdesk/customer/message/send", window: 60, max: 20 },
+      // Sends a mail.
     ],
     $ERROR_CODES: HELPDESK_ERROR_CODES,
     options,
   } satisfies BetterAuthPlugin;
+}
+
+/** A repository written for an earlier version would fail in the middle of an operation. */
+function assertRepository(repository: HelpdeskRepository) {
+  for (const [part, method] of [
+    ["counters", "next"],
+    ["counters", "ensure"],
+    ["tickets", "findByNumber"],
+    ["tickets", "assignNumber"],
+    ["tickets", "listUnnumbered"],
+    ["tickets", "reassignContact"],
+    ["contacts", "lock"],
+    ["contacts", "markMerged"],
+    ["contacts", "anonymize"],
+    ["contacts", "erase"],
+    ["accessTokens", "deleteByContact"],
+  ] as const) {
+    const methods = repository[part] as Record<string, unknown> | undefined;
+    if (typeof methods?.[method] !== "function") {
+      fail(`The repository lacks ${part}.${method}(), which is required since 0.0.3`);
+    }
+  }
+  if (typeof repository.forgetUser !== "function") {
+    fail("The repository lacks forgetUser(), which is required since 0.0.3");
+  }
 }
 
 /** For example "kysely:sqlite" or "prisma:mysql". */

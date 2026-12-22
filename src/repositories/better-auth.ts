@@ -4,6 +4,7 @@ import { fromScopeKey, type HelpdeskScope, toScopeKey } from "../core/scope.js";
 import type { Contact, Conversation, Message, Page, PageRequest, Ticket } from "../core/types.js";
 import type { HelpdeskEvent } from "../events/events.js";
 import { decodeCursor, encodeCursor } from "../shared/cursor.js";
+import { isDeadlock } from "../shared/deadlock.js";
 import { isMalformedValue } from "../shared/ids.js";
 import type { HelpdeskRepository, OutboxRecord } from "./contract.js";
 
@@ -14,15 +15,26 @@ export const MODELS = {
   message: "helpdeskMessage",
   accessToken: "helpdeskAccessToken",
   outbox: "helpdeskOutbox",
+  counter: "helpdeskCounter",
 } as const;
+
+const BATCH = 100;
 
 /** Default repository, on whatever database adapter the host gave Better Auth. */
 export function createBetterAuthRepository(adapter: DBAdapter): HelpdeskRepository {
   // The adapter factory stores `false` here when `transaction()` only runs sequentially.
   const transactions = typeof adapter.options?.adapterConfig.transaction === "function";
-  return build(adapter, transactions, (work) =>
-    adapter.transaction((trx) => work(build(trx, transactions, null))),
-  );
+  return build(adapter, transactions, async (work) => {
+    for (let tries = 1; ; tries++) {
+      try {
+        return await adapter.transaction((trx) => work(build(trx, transactions, null)));
+      } catch (error) {
+        // Without a rollback, running it again would repeat what it already wrote.
+        if (!transactions || tries === 5 || !isDeadlock(error)) throw error;
+        await new Promise((resolve) => setTimeout(resolve, Math.random() * 20 * tries));
+      }
+    }
+  });
 }
 
 type RunTransaction = <T>(work: (repository: HelpdeskRepository) => Promise<T>) => Promise<T>;
@@ -39,12 +51,31 @@ function build(
 
     tickets: {
       create: async (scope, input) =>
-        toTicket(await db.create<Row>({ model: MODELS.ticket, data: scoped(scope, input) })),
+        toTicket(
+          await db.create<Row>({
+            model: MODELS.ticket,
+            data: scoped(scope, {
+              ...input,
+              numberKey: input.number === null ? null : numberKey(scope, input.number),
+            }),
+          }),
+        ),
       findById: (scope, id) => findOne(db, MODELS.ticket, scope, "id", id, toTicket),
+      findByNumber: (scope, number) =>
+        findOne(db, MODELS.ticket, scope, "numberKey", numberKey(scope, number), toTicket),
       findByDedupeKey: (scope, key) =>
         findOne(db, MODELS.ticket, scope, "dedupeKey", key, toTicket),
-      list(scope, query) {
+      async list(scope, query) {
         const where = scopeWhere(scope);
+        const { within } = query;
+        if (within && "teamIds" in within) {
+          // PostgreSQL and MySQL refuse an empty `in` list.
+          if (within.teamIds.length === 0) return { items: [], nextCursor: null };
+          where.push(isIn("teamId", within.teamIds));
+        } else if (within) {
+          where.push(is("assigneeId", "assigneeId" in within ? within.assigneeId : null));
+          if ("unassigned" in within) where.push(is("teamId", null));
+        }
         if (query.status) where.push(isIn("status", query.status));
         if (query.priority) where.push(isIn("priority", query.priority));
         if (query.assigneeId !== undefined) where.push(is("assigneeId", query.assigneeId));
@@ -54,8 +85,10 @@ function build(
       },
       async update(scope, id, patch, guard) {
         const where = [...scopeWhere(scope), is("id", id)];
-        if (guard?.version !== undefined) where.push(is("version", guard.version));
-        if (guard?.status !== undefined) where.push(is("status", guard.status));
+        for (const field of ["version", "status", "contactId", "assigneeId", "teamId"] as const) {
+          const value = guard?.[field];
+          if (value !== undefined) where.push(is(field, value));
+        }
         // The only adapter write whose `where` is a race-safe guard.
         const row = await db.incrementOne<Row>({
           model: MODELS.ticket,
@@ -64,6 +97,58 @@ function build(
           set: patch,
         });
         return row && toTicket(row);
+      },
+      async reassignContact(scope, fromId, toId) {
+        await db.updateMany({
+          model: MODELS.ticket,
+          where: [...scopeWhere(scope), is("contactId", fromId)],
+          update: { contactId: toId },
+        });
+      },
+      async listUnnumbered(limit) {
+        const page = await paginate(
+          MODELS.ticket,
+          [is("number", null)],
+          { limit },
+          "createdAt",
+          "asc",
+          (row) => ({
+            scope: fromScopeKey(row.scopeKey),
+            id: String(row.id),
+            time: new Date(row.createdAt).getTime(),
+          }),
+        );
+        // Those of one millisecond come in no particular order.
+        return page.items.sort((a, b) => a.time - b.time || (a.id < b.id ? -1 : 1));
+      },
+      async assignNumber(scope, id, number) {
+        const row = await db.incrementOne<Row>({
+          model: MODELS.ticket,
+          where: [...scopeWhere(scope), is("id", id), is("number", null)],
+          increment: {},
+          set: { number, numberKey: numberKey(scope, number) },
+        });
+        return row !== null;
+      },
+    },
+
+    counters: {
+      async ensure(scope) {
+        const find = () => db.findOne<Row>({ model: MODELS.counter, where: scopeWhere(scope) });
+        if (await find()) return;
+        try {
+          await db.create({ model: MODELS.counter, data: scoped(scope, { value: 0 }) });
+        } catch (error) {
+          if (!(await find())) throw error;
+        }
+      },
+      async next(scope) {
+        const row = await db.incrementOne<Row>({
+          model: MODELS.counter,
+          where: scopeWhere(scope),
+          increment: { value: 1 },
+        });
+        return row?.value ?? null;
       },
     },
 
@@ -103,7 +188,16 @@ function build(
         const existing = await find();
         if (existing) return { contact: existing, created: false };
         try {
-          const row = await db.create<Row>({ model: MODELS.contact, data: scoped(scope, input) });
+          const row = await db.create<Row>({
+            model: MODELS.contact,
+            data: scoped(scope, {
+              ...input,
+              version: 0,
+              mergedIntoId: null,
+              mergedAt: null,
+              deletedAt: null,
+            }),
+          });
           return { contact: toContact(row), created: true };
         } catch (error) {
           // Adapters report unique violations differently, so look for the winner instead.
@@ -113,19 +207,114 @@ function build(
         }
       },
       findById: (scope, id) => findOne(db, MODELS.contact, scope, "id", id, toContact),
-      async update(scope, id, patch) {
-        const row = await db.update<Row>({
+      async lock(scope, id) {
+        const row = await db.incrementOne<Row>({
           model: MODELS.contact,
-          where: [...scopeWhere(scope), is("id", id)],
-          update: patch,
+          where: activeContact(scope, id),
+          // Writes what is there. A new `version` would tell whoever sees the contact that
+          // something was filed for it.
+          increment: {},
+          set: { deletedAt: null },
         });
         return row && toContact(row);
+      },
+      async update(scope, id, patch, { version }) {
+        const row = await db.incrementOne<Row>({
+          model: MODELS.contact,
+          where: [...activeContact(scope, id), is("version", version)],
+          increment: { version: 1 },
+          set: patch,
+        });
+        return row && toContact(row);
+      },
+      async markMerged(scope, id, targetId, now) {
+        // Earlier ones first, so that no tombstone ever points to another.
+        await db.updateMany({
+          model: MODELS.contact,
+          where: [...scopeWhere(scope), is("mergedIntoId", id)],
+          update: { mergedIntoId: targetId },
+        });
+        await db.updateMany({
+          model: MODELS.contact,
+          where: activeContact(scope, id),
+          update: { mergedIntoId: targetId, mergedAt: now, identityKey: `merged:${id}` },
+        });
+      },
+      async anonymize(scope, id, now) {
+        const nobody = { email: "", emailVerified: false, name: null, userId: null };
+        const count = await db.updateMany({
+          model: MODELS.contact,
+          where: activeContact(scope, id),
+          update: { ...nobody, identityKey: `deleted:${id}`, deletedAt: now },
+        });
+        if (count === 0) return false;
+        await db.updateMany({
+          model: MODELS.contact,
+          where: [...scopeWhere(scope), is("mergedIntoId", id)],
+          update: { ...nobody, deletedAt: now },
+        });
+        return true;
+      },
+      async erase(scope, id) {
+        const mine = [...scopeWhere(scope), is("contactId", id)];
+        // Plain updates, before any read: they lock the contact against new tickets, and its
+        // tickets against new messages. On MySQL, a read would also fix what later reads can
+        // see, and miss a message that is committed while we wait for the lock.
+        const count = await db.updateMany({
+          model: MODELS.contact,
+          where: [...scopeWhere(scope), is("id", id), is("mergedIntoId", null)],
+          update: { deletedAt: new Date() },
+        });
+        if (count === 0) return false;
+        await db.updateMany({
+          model: MODELS.ticket,
+          where: mine,
+          update: { updatedAt: new Date() },
+        });
+        const idsOf = async (model: string, where: Where[]) =>
+          (await db.findMany<Row>({ model, where, limit: BATCH })).map((row) => String(row.id));
+        await db.deleteMany({ model: MODELS.accessToken, where: mine });
+        for (;;) {
+          const tickets = await idsOf(MODELS.ticket, mine);
+          if (tickets.length === 0) break;
+          const ofTickets = [...scopeWhere(scope), isIn("ticketId", tickets)];
+          for (;;) {
+            const conversations = await idsOf(MODELS.conversation, ofTickets);
+            if (conversations.length === 0) break;
+            await db.deleteMany({
+              model: MODELS.message,
+              where: [...scopeWhere(scope), isIn("conversationId", conversations)],
+            });
+            await db.deleteMany({
+              model: MODELS.conversation,
+              where: [...scopeWhere(scope), isIn("id", conversations)],
+            });
+          }
+          // Tokens issued for an earlier contact of the ticket.
+          await db.deleteMany({ model: MODELS.accessToken, where: ofTickets });
+          await db.deleteMany({
+            model: MODELS.ticket,
+            where: [...scopeWhere(scope), isIn("id", tickets)],
+          });
+        }
+        await db.deleteMany({
+          model: MODELS.contact,
+          where: [...scopeWhere(scope), is("mergedIntoId", id)],
+        });
+        await db.deleteMany({
+          model: MODELS.contact,
+          where: [...scopeWhere(scope), is("id", id)],
+        });
+        return true;
       },
       findByIdentityKey: (scope, key) =>
         findOne(db, MODELS.contact, scope, "identityKey", key, toContact),
       list(scope, query) {
         const where = scopeWhere(scope);
-        if (query.email !== undefined) where.push(is("email", query.email));
+        const { email, mergedIntoId = null } = query;
+        where.push(is("mergedIntoId", mergedIntoId));
+        if (mergedIntoId === null) where.push(is("deletedAt", null));
+        if (email !== undefined) where.push(is("email", email));
         return paginate(MODELS.contact, where, query, "createdAt", "desc", toContact);
       },
     },
@@ -166,6 +355,12 @@ function build(
         await db.deleteMany({
           model: MODELS.accessToken,
           where: [...scopeWhere(scope), is("ticketId", ticketId)],
+        });
+      },
+      async deleteByContact(scope, contactId) {
+        await db.deleteMany({
+          model: MODELS.accessToken,
+          where: [...scopeWhere(scope), is("contactId", contactId)],
         });
       },
     },
@@ -242,8 +437,19 @@ function build(
         MODELS.conversation,
         MODELS.ticket,
         MODELS.contact,
+        MODELS.counter,
       ]) {
         await db.deleteMany({ model, where: scopeWhere(scope) });
+      }
+    },
+
+    async forgetUser(userId) {
+      for (const [model, field] of [
+        [MODELS.ticket, "assigneeId"],
+        [MODELS.message, "authorUserId"],
+        [MODELS.contact, "userId"],
+      ] as const) {
+        await db.updateMany({ model, where: [is(field, userId)], update: { [field]: null } });
       }
     },
   };
@@ -264,6 +470,13 @@ const scoped = <T extends object>(scope: HelpdeskScope, data: T) => ({
   ...data,
   scopeKey: toScopeKey(scope),
 });
+const activeContact = (scope: HelpdeskScope, id: string): Where[] => [
+  ...scopeWhere(scope),
+  is("id", id),
+  is("mergedIntoId", null),
+  is("deletedAt", null),
+];
+const numberKey = (scope: HelpdeskScope, number: number) => `${toScopeKey(scope)}#${number}`;
 const claimed = (record: OutboxRecord): Where[] => [
   is("id", record.event.id),
   is("status", "pending"),
@@ -360,6 +573,7 @@ const createPaginate =
 
 const toTicket = (row: Row): Ticket => ({
   id: row.id,
+  number: row.number ?? null,
   contactId: row.contactId,
   subject: row.subject,
   status: row.status,
@@ -397,6 +611,10 @@ const toContact = (row: Row): Contact => ({
   emailVerified: Boolean(row.emailVerified),
   name: row.name ?? null,
   userId: row.userId ?? null,
+  version: row.version,
+  mergedIntoId: row.mergedIntoId ?? null,
+  mergedAt: row.mergedAt ? new Date(row.mergedAt) : null,
+  deletedAt: row.deletedAt ? new Date(row.deletedAt) : null,
   createdAt: new Date(row.createdAt),
 });
 

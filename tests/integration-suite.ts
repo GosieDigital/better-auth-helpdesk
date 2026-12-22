@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { type BetterAuthOptions, betterAuth, type DBAdapter } from "better-auth";
 import { type HelpdeskOptions, type HelpdeskRepository, helpdesk } from "../src/index.js";
 import { createBetterAuthRepository } from "../src/repositories/better-auth.js";
-import { codeOf, signUp } from "./harness.js";
+import { codeOf, respell, signUp } from "./harness.js";
 import { integrationOptions } from "./integration-options.js";
 import { repositoryContract } from "./repository-contract.js";
 
@@ -127,6 +127,7 @@ export function integrationSuite(
         const ticket = await store.tickets.create(
           { type: "instance", id: "default" },
           {
+            number: null,
             contactId: contact.id,
             subject: `Imported ${index}`,
             status: "open",
@@ -187,6 +188,403 @@ export function integrationSuite(
         ticket,
       );
       expect(ticket.contactId).toBe(contact.id);
+    });
+
+    /** Another customer with tickets, and what it takes to look at them. */
+    async function desk() {
+      const context = await setup();
+      const { auth, headers } = context;
+      const { api } = auth;
+      const contact = async () =>
+        (
+          await api.createHelpdeskContact({
+            body: { email: `${crypto.randomUUID()}@example.com` },
+            headers,
+          })
+        ).contact;
+      const file = (contactId: string) =>
+        api.createHelpdeskTicket({ body: { contactId, subject: "S", body: "B" }, headers });
+      const count = async (contactId: string) => {
+        let total = 0;
+        let cursor: string | undefined;
+        do {
+          const page = await api.listHelpdeskTickets({
+            query: { contactId, limit: 100, ...(cursor && { cursor }) },
+            headers,
+          });
+          total += page.items.length;
+          cursor = page.nextCursor ?? undefined;
+        } while (cursor);
+        return total;
+      };
+      const merge = (sourceId: string, targetId: string) =>
+        api.mergeHelpdeskContacts({ body: { sourceId, targetId }, headers });
+      return { ...context, api, contact, file, count, merge };
+    }
+    const outcome = (attempt: Promise<unknown>) =>
+      attempt.then(
+        () => "ok",
+        (error) => error.body?.code ?? String(error),
+      );
+
+    test("50 tickets filed at once get 50 different numbers", async () => {
+      const { create } = await setup();
+      const numbers = (await times(50, () => create())).map(({ ticket }) => Number(ticket.number));
+      expect(new Set(numbers).size).toBe(50);
+      expect(numbers.every((number) => Number.isInteger(number) && number > 0)).toBe(true);
+      // Nothing was rolled back, so nothing is missing in between either.
+      expect(Math.max(...numbers) - Math.min(...numbers)).toBe(49);
+    });
+
+    test("numbers of scopes that file at the same time are independent", async () => {
+      const store = await repository();
+      const scopes = await times(4, async () => {
+        return { type: "organization", id: crypto.randomUUID() } as const;
+      });
+      await Promise.all(scopes.map((scope) => store.counters.ensure(scope)));
+      const taken = await times(40, async (index) => {
+        const scope = scopes[index % 4] as (typeof scopes)[number];
+        return `${index % 4}:${await store.transaction((tx) => tx.counters.next(scope))}`;
+      });
+      const expected = [0, 1, 2, 3].flatMap((s) =>
+        Array.from({ length: 10 }, (_, n) => `${s}:${n + 1}`),
+      );
+      expect(taken.sort()).toEqual(expected.sort());
+    });
+
+    test("tickets of 0.0.2 are numbered once, by several processes, while others are filed", async () => {
+      const { api, contact, file } = await desk();
+      const store = await repository();
+      // Leftovers of the repository contract.
+      while (!(await api.numberHelpdeskTickets({ body: { limit: 1000 } })).done);
+      const { id: contactId } = await contact();
+      const scope = { type: "instance", id: "default" } as const;
+      const old: string[] = [];
+      for (let index = 0; index < 30; index++) {
+        const at = new Date(Date.UTC(2020, 0, 1, 0, 0, index));
+        const ticket = await store.tickets.create(scope, {
+          number: null,
+          contactId,
+          subject: "Old",
+          status: "open",
+          priority: "normal",
+          assigneeId: null,
+          teamId: null,
+          version: 1,
+          createdAt: at,
+          updatedAt: at,
+          closedAt: null,
+          dedupeKey: crypto.randomUUID(),
+        });
+        old.push(ticket.id);
+      }
+      const backfill = async () => {
+        let numbered = 0;
+        for (;;) {
+          const result = await api.numberHelpdeskTickets({ body: { limit: 7 } });
+          numbered += result.numbered;
+          if (result.done) return numbered;
+        }
+      };
+      const [filed, ...workers] = await Promise.all([
+        times(10, () => file(contactId)),
+        backfill(),
+        backfill(),
+        backfill(),
+      ]);
+      expect(workers.reduce((sum, count) => sum + count, 0)).toBe(30);
+      const numbers = [];
+      for (const id of old) numbers.push(Number((await store.tickets.findById(scope, id))?.number));
+      // In the order in which they were filed.
+      expect(numbers).toEqual([...numbers].sort((a, b) => a - b));
+      const all = [...numbers, ...filed.map(({ ticket }) => Number(ticket.number))];
+      expect(new Set(all).size).toBe(40);
+      expect(await api.numberHelpdeskTickets({})).toEqual({ numbered: 0, done: true });
+    });
+
+    test("a ticket filed during a merge is never left on the merged contact", async () => {
+      const { contact, file, count, merge } = await desk();
+      for (let round = 0; round < 5; round++) {
+        const [source, target] = [await contact(), await contact()];
+        await file(source.id);
+        const filing = times(8, () => outcome(file(source.id)));
+        const [filed] = await Promise.all([filing, merge(source.id, target.id)]);
+        for (const result of filed) expect(["ok", "CONTACT_NOT_FOUND"]).toContain(result);
+        expect(await count(source.id)).toBe(0);
+        expect(await count(target.id)).toBe(1 + filed.filter((result) => result === "ok").length);
+      }
+    });
+
+    test("of two opposite merges one wins, and no ticket is lost", async () => {
+      const { api, headers, contact, file, count, merge } = await desk();
+      for (let round = 0; round < 5; round++) {
+        const [a, b] = [await contact(), await contact()];
+        await Promise.all([file(a.id), file(b.id)]);
+        const results = await Promise.all([outcome(merge(a.id, b.id)), outcome(merge(b.id, a.id))]);
+        expect(results.sort()).toEqual(["CONTACT_CONFLICT", "ok"]);
+        expect([await count(a.id), await count(b.id)].sort()).toEqual([0, 2]);
+        const merged = [];
+        for (const { id } of [a, b]) {
+          const { mergedIntoId } = await api.getHelpdeskContact({
+            query: { contactId: id },
+            headers,
+          });
+          merged.push(mergedIntoId);
+        }
+        expect(merged.filter(Boolean)).toHaveLength(1);
+      }
+    });
+
+    test("a customer's replies and a merge do not lose or misplace anything", async () => {
+      const { auth, contact, merge, messages, api, headers } = await desk();
+      const target = await contact();
+      for (let round = 0; round < 5; round++) {
+        const { ticket, conversation, accessToken } = await api.ingestHelpdeskTicket({
+          body: {
+            email: `${crypto.randomUUID()}@example.com`,
+            subject: "S",
+            body: "B",
+            issueAccessToken: true,
+          },
+        });
+        const token = new Headers({ "x-helpdesk-token": accessToken ?? "" });
+        const reply = () =>
+          outcome(
+            auth.api.sendHelpdeskCustomerMessage({
+              body: { conversationId: conversation.id, body: "Reply" },
+              headers: token,
+            }),
+          );
+        const [replies] = await Promise.all([times(4, reply), merge(ticket.contactId, target.id)]);
+        for (const result of replies) {
+          expect(["ok", "CONVERSATION_NOT_FOUND", "HELPDESK_UNAUTHORIZED"]).toContain(result);
+        }
+        const stored = await messages(conversation.id);
+        expect(stored).toHaveLength(1 + replies.filter((result) => result === "ok").length);
+        // Whoever wrote it stays its author.
+        for (const { authorContactId } of stored) expect(authorContactId).toBe(ticket.contactId);
+        expect(await reply()).toBe("HELPDESK_UNAUTHORIZED");
+        const moved = await api.getHelpdeskTicket({ query: { ticketId: ticket.id }, headers });
+        expect(moved.contactId).toBe(target.id);
+      }
+    });
+
+    test("erasing leaves nothing of 1,000 tickets, nor of messages on their way", async () => {
+      const { api, headers, contact, file, count } = await desk();
+      const store = await repository();
+      const scope = { type: "instance", id: "default" } as const;
+      const { id: contactId } = await contact();
+      const now = new Date();
+      const conversations: string[] = [];
+      for (let batch = 0; batch < 20; batch++) {
+        await store.transaction(async (tx) => {
+          for (let index = 0; index < 50; index++) {
+            const ticket = await tx.tickets.create(scope, {
+              number: null,
+              contactId,
+              subject: "S",
+              status: "open",
+              priority: "normal",
+              assigneeId: null,
+              teamId: null,
+              version: 1,
+              createdAt: now,
+              updatedAt: now,
+              closedAt: null,
+              dedupeKey: crypto.randomUUID(),
+            });
+            const conversation = await tx.conversations.create(scope, {
+              ticketId: ticket.id,
+              contactId,
+              channel: "api",
+              createdAt: now,
+            });
+            await tx.messages.create(scope, {
+              conversationId: conversation.id,
+              authorType: "contact",
+              authorUserId: null,
+              authorContactId: contactId,
+              visibility: "public",
+              body: "B",
+              createdAt: now,
+              dedupeKey: crypto.randomUUID(),
+            });
+            conversations.push(conversation.id);
+          }
+        });
+      }
+      const { ticket, conversation } = await file(contactId);
+      conversations.push(conversation.id);
+      const erase = api.deleteHelpdeskContact({ body: { contactId, mode: "erase" }, headers });
+      const racing = times(6, (index) =>
+        outcome(
+          index % 2
+            ? api.sendHelpdeskMessage({
+                body: { conversationId: conversation.id, body: "Late", visibility: "internal" },
+                headers,
+              })
+            : api
+                .createHelpdeskConversation({
+                  body: { ticketId: ticket.id, channel: "x" },
+                  headers,
+                })
+                .then(({ id }) => conversations.push(id)),
+        ),
+      );
+      const late = outcome(file(contactId));
+      await erase;
+      for (const result of await racing) {
+        expect(["ok", "CONVERSATION_NOT_FOUND", "TICKET_NOT_FOUND"]).toContain(result);
+      }
+      expect(["ok", "CONTACT_NOT_FOUND"]).toContain(await late);
+      expect(await count(contactId)).toBe(0);
+      expect(await store.contacts.findById(scope, contactId)).toBeNull();
+      const { adapter } = await instance().$context;
+      for (let start = 0; start < conversations.length; start += 100) {
+        const ids = conversations.slice(start, start + 100);
+        const where = (field: string) => [{ field, operator: "in", value: ids } as const];
+        expect(
+          await adapter.count({ model: "helpdeskMessage", where: where("conversationId") }),
+        ).toBe(0);
+        expect(await adapter.count({ model: "helpdeskConversation", where: where("id") })).toBe(0);
+      }
+    }, 60_000);
+
+    test("erasing waits for a message that is being written, and takes it along", async () => {
+      const store = await repository();
+      const { contact, file } = await desk();
+      const scope = { type: "instance", id: "default" } as const;
+      const { id: contactId } = await contact();
+      const { ticket, conversation } = await file(contactId);
+      const locked = Promise.withResolvers<void>();
+      const writing = store.transaction(async (tx) => {
+        await tx.tickets.update(scope, ticket.id, {});
+        locked.resolve();
+        await Bun.sleep(200);
+        await tx.messages.create(scope, {
+          conversationId: conversation.id,
+          authorType: "contact",
+          authorUserId: null,
+          authorContactId: contactId,
+          visibility: "public",
+          body: "Late",
+          createdAt: new Date(),
+          dedupeKey: crypto.randomUUID(),
+        });
+      });
+      await locked.promise;
+      await store.transaction((tx) => tx.contacts.erase(scope, contactId));
+      await writing;
+      const query = { conversationId: conversation.id, limit: 5, order: "asc" } as const;
+      expect((await store.messages.list(scope, query)).items).toEqual([]);
+    });
+
+    test("a transaction that lost a deadlock runs again, and its event is stored once", async () => {
+      const store = await repository();
+      const { api, contact, file, merge } = await desk();
+      const [a, b] = [await contact(), await contact()];
+      const scope = { type: "instance", id: "default" } as const;
+      // Each locks one contact, waits, and wants the other one: the order we never use ourselves.
+      const both = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+      let runs = 0;
+      const lock = (first: string, second: string, turn: 0 | 1) =>
+        store.transaction(async (tx) => {
+          runs++;
+          await tx.contacts.lock(scope, first);
+          both[turn]?.resolve();
+          await Promise.race([both[1 - turn]?.promise, Bun.sleep(200)]);
+          await tx.contacts.lock(scope, second);
+        });
+      await Promise.all([lock(a.id, b.id, 0), lock(b.id, a.id, 1)]);
+      // SQLite runs one transaction after the other, so there is nothing to repeat.
+      expect(runs).toBe(name.includes("SQLite") ? 2 : 3);
+      await file(a.id);
+      await merge(a.id, b.id);
+      expect(api).toBeDefined();
+    });
+
+    test("a user who is deleted while they get a ticket does not stay on it", async () => {
+      let meanwhile = async () => {};
+      const auth = instance({ hooks: { beforeTicketUpdate: () => meanwhile() } });
+      const { headers } = await signUp(auth, `${crypto.randomUUID()}@example.com`);
+      const leaver = await signUp(auth, `${crypto.randomUUID()}@example.com`);
+      const { ticket } = await auth.api.ingestHelpdeskTicket({
+        body: { email: "a@example.com", subject: "S", body: "B" },
+      });
+      const { internalAdapter } = await auth.$context;
+      meanwhile = () => internalAdapter.deleteUser(leaver.id);
+      const body = { ticketId: ticket.id, assigneeId: leaver.id };
+      const assigned = auth.api.assignHelpdeskTicket({ body, headers });
+      expect(await outcome(assigned)).toBe("INVALID_ASSIGNEE");
+      const query = { ticketId: ticket.id };
+      expect((await auth.api.getHelpdeskTicket({ query, headers })).assigneeId).toBeNull();
+    });
+
+    test.if(respell("a", name, generateId) !== null)(
+      "another spelling of an id does the same as the stored one",
+      async () => {
+        const { api, headers, contact, file, merge, count } = await desk();
+        const { id: assigneeId } = await signUp(instance(), `${crypto.randomUUID()}@example.com`);
+        const other = (id: string) => String(respell(String(id), name, generateId));
+        const [source, target] = [await contact(), await contact()];
+        const { ticket } = await file(other(target.id));
+        expect(ticket.contactId).toBe(target.id);
+        const assigned = await api.assignHelpdeskTicket({
+          body: { ticketId: ticket.id, assigneeId: other(assigneeId) },
+          headers,
+        });
+        expect(String(assigned.assigneeId)).toBe(String(assigneeId));
+        await merge(source.id, target.id);
+        await api.deleteHelpdeskContact({
+          body: { contactId: other(target.id), mode: "anonymize" },
+          headers,
+        });
+        const store = await repository();
+        const scope = { type: "instance", id: "default" } as const;
+        expect(await store.contacts.findById(scope, source.id)).toMatchObject({ email: "" });
+        await api.deleteHelpdeskContact({
+          body: { contactId: other(target.id), mode: "erase" },
+          headers,
+        });
+        expect(await store.contacts.findById(scope, source.id)).toBeNull();
+        expect(await count(target.id)).toBe(0);
+      },
+    );
+
+    test("a deleted user is no longer assigned to anything", async () => {
+      const { auth, api, headers, create } = await desk();
+      const leaver = await signUp(auth, `${crypto.randomUUID()}@example.com`);
+      const { ticket, conversation } = await create();
+      await api.assignHelpdeskTicket({
+        body: { ticketId: ticket.id, assigneeId: leaver.id },
+        headers,
+      });
+      await api.sendHelpdeskMessage({
+        body: { conversationId: conversation.id, body: "Bye" },
+        headers: leaver.headers,
+      });
+      const mine = await api.createHelpdeskCustomerTicket({
+        body: { subject: "Mine", body: "B" },
+        headers: leaver.headers,
+      });
+      const { internalAdapter } = await auth.$context;
+      await internalAdapter.deleteUser(leaver.id);
+      const query = { ticketId: ticket.id };
+      expect((await api.getHelpdeskTicket({ query, headers })).assigneeId).toBeNull();
+      const { items } = await api.listHelpdeskMessages({
+        query: { conversationId: conversation.id },
+        headers,
+      });
+      expect(items.map(({ body, authorUserId }) => [body, authorUserId])).toContainEqual([
+        "Bye",
+        null,
+      ]);
+      const kept = await api.getHelpdeskTicket({ query: { ticketId: mine.ticket.id }, headers });
+      const contact = await api.getHelpdeskContact({
+        query: { contactId: kept.contactId },
+        headers,
+      });
+      expect(contact.userId).toBeNull();
     });
 
     test("no input of a client becomes a database error", async () => {

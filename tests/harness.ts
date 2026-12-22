@@ -41,6 +41,16 @@ export async function createAuth(
 
 const organizations = () => organization({ teams: { enabled: true } });
 
+/**
+ * The same id as some databases see it: MySQL ignores case, and `07` is the number 7. Null where
+ * the database compares exactly.
+ */
+export function respell(id: string, database: string, generateId?: string): string | null {
+  if (generateId === "serial") return `0${id}`;
+  if (generateId !== "uuid" && !database.includes("MySQL")) return null;
+  return id === id.toUpperCase() ? id.toLowerCase() : id.toUpperCase();
+}
+
 export type TestAuth = Awaited<ReturnType<typeof createAuth>>;
 
 /** The adapter with its option-specific type widened, as plugins receive it. */

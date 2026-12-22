@@ -1,0 +1,32 @@
+---
+"@gosiedigital/better-auth-helpdesk": patch
+---
+
+Restricted agents, ticket numbers, and contacts that can be corrected, merged, exported and deleted. Better Auth's `admin()` plugin is not needed for any of it.
+
+**This version needs a database migration, although its number looks like a patch.** Back up, run `npx auth@latest migrate` (or `generate` and your ORM's migration) **before** you deploy, then number your existing tickets once with `auth.api.numberHelpdeskTickets()`. No instance of 0.0.2 may still be running when you start to merge or delete contacts. [Step by step, and how to go back](https://github.com/GosieDigital/better-auth-helpdesk/blob/main/docs/UPGRADING.md)
+
+**Check your custom roles**
+
+- `conversation:read` alone no longer opens conversations. The role needs `ticket:read` too, or one of the new narrower permissions.
+- There are nine new permissions, and a new built-in role `restricted`. Of the built-in roles, only `admin` may merge, delete and export contacts. If you already have a role called `restricted`, yours stays.
+
+**Check your custom repository,** if you have one. It needs new methods, and the plugin does not start without them. `contacts.update` now takes a version. [What changed](https://github.com/GosieDigital/better-auth-helpdesk/blob/main/docs/PROVIDER-CONTRACTS.md#what-changed-in-003)
+
+**New**
+
+- Agents who see only tickets assigned to them, to their teams, or to nobody. `ticket.list` takes a `view`.
+- A number for every ticket, counted per helpdesk, and `ticket.getByNumber`. Customers see it too.
+- `contact.update`, `contact.merge`, `contact.delete` (`anonymize` or `erase`) and `contact.export`, each with an event and a hook; `beforeContactMerge` and `beforeContactDelete` can refuse.
+
+Customers still cannot link tickets that they filed as visitors to an account. [Why](https://github.com/GosieDigital/better-auth-helpdesk/blob/main/docs/DECISIONS/0009-contact-lifecycle.md)
+
+**Security-related changes**
+
+- An idempotent repeat shows its first result only to somebody who may still see the ticket.
+- When Better Auth deletes a user, the plugin removes that id from tickets, messages and contacts itself. On MySQL it stayed there before, because Better Auth creates no foreign keys.
+- An access token can no longer be issued for a contact that was merged or deleted.
+
+**Fixed**
+
+- Two requests of one user no longer overwrite each other's update of the contact.

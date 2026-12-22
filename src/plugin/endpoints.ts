@@ -1,9 +1,12 @@
 import { type AuthContext, type GenericEndpointContext, getCurrentAdapter } from "better-auth";
 import { APIError, createAuthEndpoint, sensitiveSessionMiddleware } from "better-auth/api";
 import * as z from "zod";
+import { emailContact } from "../core/contacts.js";
 import { HelpdeskError } from "../core/errors.js";
-import { emailContact } from "../core/service.js";
+import type { HelpdeskScope } from "../core/scope.js";
+import type { CreateTicketInput } from "../core/service.js";
 import {
+  type Contact,
   type Conversation,
   type HelpdeskAccess,
   MESSAGE_VISIBILITIES,
@@ -11,6 +14,7 @@ import {
   type Page,
   TICKET_PRIORITIES,
   TICKET_STATUSES,
+  TICKET_VIEWS,
   type Ticket,
 } from "../core/types.js";
 import type { OutboxRecord } from "../repositories/contract.js";
@@ -36,6 +40,8 @@ const status = z.enum(TICKET_STATUSES);
 const priority = z.enum(TICKET_PRIORITIES);
 const order = z.enum(["asc", "desc"]);
 const version = z.number().int().positive();
+/** What an integer column holds. */
+const ticketNumber = z.coerce.number().int().positive().max(2_147_483_647);
 const idempotencyKey = z.string().min(8).max(255);
 
 /** Organization mode only; ignored in single-tenant mode. Defaults to the active organization. */
@@ -60,9 +66,13 @@ export function createEndpoints(runtimeFor: (context: AuthContext) => HelpdeskRu
     ctx: { context: AuthContext & { session: Session } },
     organizationId: string | undefined,
     run: (service: HelpdeskRuntime["service"], access: HelpdeskAccess) => Promise<T>,
+    options?: Parameters<typeof agentAccess>[3],
   ) =>
     respond(ctx, async (runtime) =>
-      run(runtime.service, await agentAccess(runtime, ctx.context.session, organizationId)),
+      run(
+        runtime.service,
+        await agentAccess(runtime, ctx.context.session, organizationId, options),
+      ),
     );
   const asCustomer = <T>(
     ctx: GenericEndpointContext,
@@ -81,11 +91,17 @@ export function createEndpoints(runtimeFor: (context: AuthContext) => HelpdeskRu
       { method: "GET", use: session, metadata, query: z.object(tenant).optional() },
       async (ctx) =>
         ctx.json(
-          await asAgent(ctx, ctx.query?.organizationId, async (_, { scope, actor }) => ({
-            userId: actor.type === "agent" ? actor.userId : null,
-            organizationId: scope.type === "organization" ? scope.id : null,
-            permissions: actor.type === "agent" ? [...actor.permissions] : [],
-          })),
+          await asAgent(
+            ctx,
+            ctx.query?.organizationId,
+            async (_, { scope, actor }) => ({
+              userId: actor.type === "agent" ? actor.userId : null,
+              organizationId: scope.type === "organization" ? scope.id : null,
+              permissions: actor.type === "agent" ? [...actor.permissions] : [],
+              teamIds: actor.type === "agent" ? [...actor.teamIds] : [],
+            }),
+            { needsTeams: true },
+          ),
         ),
     ),
 
@@ -125,6 +141,22 @@ export function createEndpoints(runtimeFor: (context: AuthContext) => HelpdeskRu
         ),
     ),
 
+    getHelpdeskTicketByNumber: createAuthEndpoint(
+      "/helpdesk/ticket/get-by-number",
+      {
+        method: "GET",
+        use: session,
+        metadata,
+        query: z.object({ ...tenant, number: ticketNumber }),
+      },
+      async (ctx) =>
+        ctx.json(
+          await asAgent(ctx, ctx.query.organizationId, (service, access) =>
+            service.getTicketByNumber(access, ctx.query.number),
+          ),
+        ),
+    ),
+
     listHelpdeskTickets: createAuthEndpoint(
       "/helpdesk/ticket/list",
       {
@@ -135,6 +167,8 @@ export function createEndpoints(runtimeFor: (context: AuthContext) => HelpdeskRu
           .object({
             ...tenant,
             ...page,
+            /** Default: the widest one the agent has, in this order. */
+            view: z.enum(TICKET_VIEWS).optional(),
             status: oneOrMany(status).optional(),
             priority: oneOrMany(priority).optional(),
             assigneeId: id.optional(),
@@ -149,13 +183,18 @@ export function createEndpoints(runtimeFor: (context: AuthContext) => HelpdeskRu
       },
       async (ctx) =>
         ctx.json(
-          await asAgent(ctx, ctx.query.organizationId, (service, access) => {
-            const { organizationId: _, unassigned, assigneeId, ...query } = ctx.query;
-            return service.listTickets(access, {
-              ...definedOnly(query),
-              ...(unassigned ? { assigneeId: null } : assigneeId && { assigneeId }),
-            });
-          }),
+          await asAgent(
+            ctx,
+            ctx.query.organizationId,
+            (service, access) => {
+              const { organizationId: _, unassigned, assigneeId, ...query } = ctx.query;
+              return service.listTickets(access, {
+                ...definedOnly(query),
+                ...(unassigned ? { assigneeId: null } : assigneeId && { assigneeId }),
+              });
+            },
+            { needsTeams: ctx.query.view === "team" },
+          ),
         ),
     ),
 
@@ -319,6 +358,87 @@ export function createEndpoints(runtimeFor: (context: AuthContext) => HelpdeskRu
         ),
     ),
 
+    updateHelpdeskContact: createAuthEndpoint(
+      "/helpdesk/contact/update",
+      {
+        method: "POST",
+        use: session,
+        metadata,
+        body: z.object({
+          ...tenant,
+          contactId: id,
+          email: email.optional(),
+          /** Null removes it; omitted leaves it unchanged. */
+          name: name.nullish(),
+          expectedVersion: z.number().int().min(0).optional(),
+        }),
+      },
+      async (ctx) =>
+        ctx.json(
+          await asAgent(ctx, ctx.body.organizationId, (service, access) =>
+            service.updateContact(access, ctx.body),
+          ),
+        ),
+    ),
+
+    /** Moves the tickets of `sourceId` to `targetId`, which is returned. Cannot be undone. */
+    mergeHelpdeskContacts: createAuthEndpoint(
+      "/helpdesk/contact/merge",
+      {
+        method: "POST",
+        use: session,
+        metadata,
+        body: z.object({ ...tenant, sourceId: id, targetId: id }),
+      },
+      async (ctx) =>
+        ctx.json(
+          await asAgent(ctx, ctx.body.organizationId, (service, access) =>
+            service.mergeContacts(access, ctx.body),
+          ),
+        ),
+    ),
+
+    /** `anonymize` keeps the tickets, `erase` deletes them. Cannot be undone. */
+    deleteHelpdeskContact: createAuthEndpoint(
+      "/helpdesk/contact/delete",
+      {
+        method: "POST",
+        use: session,
+        metadata,
+        body: z.object({ ...tenant, contactId: id, mode: z.enum(["anonymize", "erase"]) }),
+      },
+      async (ctx) =>
+        ctx.json(
+          await asAgent(ctx, ctx.body.organizationId, async (service, access) => {
+            await service.deleteContact(access, ctx.body);
+            return { success: true };
+          }),
+        ),
+    ),
+
+    /** A page of the contact's tickets with everything in them. POST: it records an event. */
+    exportHelpdeskContact: createAuthEndpoint(
+      "/helpdesk/contact/export",
+      {
+        method: "POST",
+        use: session,
+        metadata,
+        body: z.object({
+          ...tenant,
+          contactId: id,
+          includeInternal: z.boolean().optional(),
+          limit: z.number().int().min(1).max(10).default(10),
+          cursor: page.cursor,
+        }),
+      },
+      async (ctx) =>
+        ctx.json(
+          await asAgent(ctx, ctx.body.organizationId, (service, access) =>
+            service.exportContact(access, ctx.body),
+          ),
+        ),
+    ),
+
     listHelpdeskDeadEvents: createAuthEndpoint(
       "/helpdesk/event/list-dead",
       {
@@ -366,9 +486,8 @@ export function createEndpoints(runtimeFor: (context: AuthContext) => HelpdeskRu
       async (ctx) =>
         ctx.json(
           await respond(ctx, async (runtime) => {
-            const { access, contact, anonymous } = await submitterAccess(runtime, ctx, ctx.body);
-            const created = await runtime.service.createTicket(access, {
-              contactId: contact.id,
+            const { scope, findContact, anonymous } = await submitterAccess(runtime, ctx, ctx.body);
+            const created = await fileAsCustomer(runtime, scope, findContact, {
               subject: ctx.body.subject,
               body: ctx.body.body,
               issueAccessToken: anonymous,
@@ -478,13 +597,13 @@ export function createEndpoints(runtimeFor: (context: AuthContext) => HelpdeskRu
           await respond(ctx, async (runtime) => {
             const { organizationId, email, name, ...input } = ctx.body;
             const scope = await publicScope(runtime, organizationId);
-            const { contact } = await runtime.repository.contacts.findOrCreate(
-              scope,
-              await emailContact({ email, name }),
-            );
-            return runtime.service.createTicket(
-              { scope, actor: { type: "customer", contactId: contact.id } },
-              { ...input, contactId: contact.id },
+            const identity = await emailContact({ email, name });
+            const findContact = async () =>
+              (await runtime.repository.contacts.findOrCreate(scope, identity)).contact;
+            const mail = { ...input, sender: identity.email };
+            return (
+              (await runtime.service.findDelivered(scope, mail)) ??
+              fileAsCustomer(runtime, scope, findContact, mail)
             );
           }),
         ),
@@ -510,9 +629,13 @@ export function createEndpoints(runtimeFor: (context: AuthContext) => HelpdeskRu
               scope,
               input.conversationId,
             );
-            if (!conversation) throw new HelpdeskError("CONVERSATION_NOT_FOUND");
+            // Not the conversation's contact, which stays when the ticket moves to another.
+            const ticket =
+              conversation?.ticketId &&
+              (await runtime.repository.tickets.findById(scope, conversation.ticketId));
+            if (!ticket) throw new HelpdeskError("CONVERSATION_NOT_FOUND");
             return runtime.service.sendMessage(
-              { scope, actor: { type: "customer", contactId: conversation.contactId } },
+              { scope, actor: { type: "customer", contactId: ticket.contactId } },
               input,
             );
           }),
@@ -544,6 +667,19 @@ export function createEndpoints(runtimeFor: (context: AuthContext) => HelpdeskRu
             return { success: true };
           }),
         ),
+    ),
+
+    /**
+     * Numbers the tickets of every tenant that have no number, oldest first. After an upgrade
+     * from 0.0.2, call it until `done`. Safe to repeat, and to run in several processes.
+     */
+    numberHelpdeskTickets: createAuthEndpoint.serverOnly(
+      {
+        method: "POST",
+        body: z.object({ limit: z.number().int().min(1).max(1000).default(500) }).prefault({}),
+      },
+      async (ctx) =>
+        ctx.json(await respond(ctx, ({ service }) => service.numberTickets(ctx.body.limit))),
     ),
 
     /** Delivers due outbox events of every tenant. Call it from a cron job. */
@@ -606,6 +742,29 @@ const createRespond =
     }
   };
 
+/**
+ * Files a ticket for whoever `findContact` finds. Once more if that contact was merged or
+ * deleted in between: its identity belongs to a new contact then.
+ */
+async function fileAsCustomer(
+  { service }: HelpdeskRuntime,
+  scope: HelpdeskScope,
+  findContact: () => Promise<Contact>,
+  input: Omit<CreateTicketInput, "contactId">,
+) {
+  const file = async () => {
+    const contactId = (await findContact()).id;
+    const actor = { type: "customer", contactId } as const;
+    return service.createTicket({ scope, actor }, { ...input, contactId });
+  };
+  try {
+    return await file();
+  } catch (error) {
+    if (error instanceof HelpdeskError && error.code === "CONTACT_NOT_FOUND") return file();
+    throw error;
+  }
+}
+
 type Defined<T> = { [K in keyof T]: Exclude<T[K], undefined> };
 const definedOnly = <T extends object>(value: T) =>
   Object.fromEntries(
@@ -620,8 +779,9 @@ const mapPage = <T, U>(page: Page<T>, map: (item: T) => U): Page<U> => ({
 // What customers may see. Allow-lists, so a new domain field stays private by default.
 
 /** Without `updatedAt`, which would reveal when an internal note was written. */
-const toCustomerTicket = ({ id, subject, status, createdAt, closedAt }: Ticket) => ({
+const toCustomerTicket = ({ id, number, subject, status, createdAt, closedAt }: Ticket) => ({
   id,
+  number,
   subject,
   status,
   createdAt,

@@ -17,5 +17,5 @@
     "noEmit": true
   },
   "include": ["src", "tests", "scripts"],
-  "exclude": ["tests/package", "tests/orm"]
+  "exclude": ["tests/package", "tests/orm", "tests/upgrade"]
 }

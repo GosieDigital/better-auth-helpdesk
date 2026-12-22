@@ -14,6 +14,9 @@ import type { HelpdeskEvent, HelpdeskEventActor, NewHelpdeskEvent } from "../eve
  * - Lists return every record once, also when many share the same sort value. A malformed
  *   cursor, or one of another sort order, throws `HelpdeskError("INVALID_CURSOR")`. Clients can
  *   make up a well-formed one, so it must never widen what the scope and the filters allow.
+ * - The guards of an update decide together with the write, not before it.
+ * - Inside a transaction, rows are locked in this order: contacts, tickets, the counter. A
+ *   transaction that the database aborts because of a deadlock is run again.
  * - Methods marked *system* have no scope argument. They serve the outbox worker and
  *   token resolution, and are never reachable with a client-supplied scope.
  */
@@ -36,6 +39,7 @@ export interface HelpdeskRepository {
     ): Promise<Ticket>;
     findById(scope: HelpdeskScope, id: string): Promise<Ticket | null>;
     findByDedupeKey(scope: HelpdeskScope, dedupeKey: string): Promise<Ticket | null>;
+    findByNumber(scope: HelpdeskScope, number: number): Promise<Ticket | null>;
     list(scope: HelpdeskScope, query: TicketQuery): Promise<Page<Ticket>>;
     /**
      * Atomically applies `patch`, increments `version`, and returns the new
@@ -44,9 +48,15 @@ export interface HelpdeskRepository {
     update(
       scope: HelpdeskScope,
       id: string,
-      patch: Partial<Omit<Ticket, "id" | "version" | "createdAt" | "contactId">>,
-      guard?: { version?: number; status?: Ticket["status"] },
+      patch: Partial<Omit<Ticket, "id" | "number" | "version" | "createdAt" | "contactId">>,
+      guard?: TicketGuard,
     ): Promise<Ticket | null>;
+    /** Moves every ticket of one contact to another. Changes neither `version` nor `updatedAt`. */
+    reassignContact(scope: HelpdeskScope, fromId: string, toId: string): Promise<void>;
+    /** *System.* Tickets without a number, oldest first. */
+    listUnnumbered(limit: number): Promise<{ scope: HelpdeskScope; id: string }[]>;
+    /** Returns false if there is no such ticket, or if it has a number already. */
+    assignNumber(scope: HelpdeskScope, id: string, number: number): Promise<boolean>;
   };
 
   readonly conversations: {
@@ -69,6 +79,16 @@ export interface HelpdeskRepository {
     list(scope: HelpdeskScope, query: MessageQuery): Promise<Page<Message>>;
   };
 
+  readonly counters: {
+    /** Creates the scope's counter at 0 if it has none. Must be called outside `transaction`. */
+    ensure(scope: HelpdeskScope): Promise<void>;
+    /**
+     * Atomically takes the next ticket number, which nobody else ever gets, or returns null if
+     * there is no counter. Holds the counter until the transaction ends, so take it last.
+     */
+    next(scope: HelpdeskScope): Promise<number | null>;
+  };
+
   readonly contacts: {
     /**
      * Returns the contact with this `identityKey` or creates it. Safe under
@@ -76,18 +96,49 @@ export interface HelpdeskRepository {
      */
     findOrCreate(
       scope: HelpdeskScope,
-      input: Omit<Contact, "id"> & { identityKey: string },
+      input: NewContact,
     ): Promise<{ contact: Contact; created: boolean }>;
     findById(scope: HelpdeskScope, id: string): Promise<Contact | null>;
-    /** Returns the new contact, or `null` if there is none with this id. */
+    /**
+     * Keeps others from locking or changing the contact until the transaction ends, and changes
+     * nothing. Null if it does not exist, or was merged or anonymized.
+     */
+    lock(scope: HelpdeskScope, id: string): Promise<Contact | null>;
+    /**
+     * Atomically applies `patch` and increments `version`. Null under the conditions of `lock`, or
+     * if `version` is another one. Throws if another contact has the `identityKey`.
+     */
     update(
       scope: HelpdeskScope,
       id: string,
-      patch: Pick<Contact, "email" | "emailVerified" | "name">,
+      patch: Partial<Pick<NewContact, "email" | "emailVerified" | "name" | "identityKey">>,
+      guard: { version: number },
     ): Promise<Contact | null>;
+    /**
+     * Turns a locked contact into a tombstone that points to `targetId`, together with every
+     * contact merged into it before. Frees its `identityKey`.
+     */
+    markMerged(scope: HelpdeskScope, id: string, targetId: string, now: Date): Promise<void>;
+    /**
+     * Removes name, address, user and `identityKey` from the contact and from those merged into
+     * it. Returns false under the conditions of `lock`.
+     */
+    anonymize(scope: HelpdeskScope, id: string, now: Date): Promise<boolean>;
+    /**
+     * Permanently deletes the contact, those merged into it, and their tickets with everything
+     * in them. Returns false if it does not exist or is merged. Do not rely on cascading foreign
+     * keys, and lock the tickets before you look for their messages: some may be on their way.
+     */
+    erase(scope: HelpdeskScope, id: string): Promise<boolean>;
     findByIdentityKey(scope: HelpdeskScope, identityKey: string): Promise<Contact | null>;
-    /** Newest first. */
-    list(scope: HelpdeskScope, query: PageRequest & { email?: string }): Promise<Page<Contact>>;
+    /**
+     * Newest first, without merged and anonymized contacts. With `mergedIntoId`, only those that
+     * were merged into this one.
+     */
+    list(
+      scope: HelpdeskScope,
+      query: PageRequest & { email?: string; mergedIntoId?: string },
+    ): Promise<Page<Contact>>;
   };
 
   readonly accessTokens: {
@@ -96,6 +147,7 @@ export interface HelpdeskRepository {
     findByHash(tokenHash: string): Promise<AccessToken | null>;
     deleteExpired(scope: HelpdeskScope, ticketId: string, now: Date): Promise<void>;
     deleteByTicket(scope: HelpdeskScope, ticketId: string): Promise<void>;
+    deleteByContact(scope: HelpdeskScope, contactId: string): Promise<void>;
   };
 
   readonly outbox: {
@@ -121,6 +173,26 @@ export interface HelpdeskRepository {
 
   /** Permanently deletes everything in the scope. */
   purge(scope: HelpdeskScope): Promise<void>;
+
+  /**
+   * *System.* Removes the id of a deleted user from every scope: their tickets become
+   * unassigned, their messages and contacts stay without it.
+   */
+  forgetUser(userId: string): Promise<void>;
+}
+
+export type NewContact = Pick<
+  Contact,
+  "email" | "emailVerified" | "name" | "userId" | "createdAt"
+> & { identityKey: string };
+
+/** What must be true of the stored ticket for an update to happen. `null` means "none". */
+export interface TicketGuard {
+  version?: number;
+  status?: Ticket["status"];
+  contactId?: string;
+  assigneeId?: string | null;
+  teamId?: string | null;
 }
 
 export interface TicketQuery extends PageRequest {
@@ -130,6 +202,11 @@ export interface TicketQuery extends PageRequest {
   assigneeId?: string | null;
   teamId?: string;
   contactId?: string;
+  /**
+   * What the caller may see. Applies in addition to the filters above, never instead of one. No
+   * team at all means an empty page. `unassigned` means neither an agent nor a team.
+   */
+  within?: { assigneeId: string } | { teamIds: readonly string[] } | { unassigned: true };
   sortBy: "createdAt" | "updatedAt";
   order: "asc" | "desc";
 }

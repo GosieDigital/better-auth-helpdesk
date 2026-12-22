@@ -228,6 +228,8 @@ test("a database failure is not blamed on an id of an unusual format", async () 
   const auth = await createAuth({}, { database, advanced: { database: { generateId: "uuid" } } });
   await auth.api.ingestHelpdeskTicket({ body: mail }); // Better Auth checks the schema once.
   database.run("DROP TABLE helpdeskContact");
-  const call = auth.api.ingestHelpdeskTicket({ body: { ...mail, organizationId: "legacy-id" } });
+  const call = auth.api.ingestHelpdeskTicket({
+    body: { ...mail, idempotencyKey: "another-key", organizationId: "legacy-id" },
+  });
   await expect(call).rejects.toThrow("no such table");
 });

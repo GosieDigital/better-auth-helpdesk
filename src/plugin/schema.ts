@@ -6,7 +6,7 @@ const optional = { type: "string", required: false } as const;
 const date = { type: "date", required: true } as const;
 
 const user = { model: "user", field: "id", onDelete: "set null" } as const;
-// Contacts are only removed by a scope purge.
+// Whoever deletes a contact deletes what refers to it first.
 const contact = { model: MODELS.contact, field: "id", onDelete: "no action" } as const;
 const ticket = { model: MODELS.ticket, field: "id", onDelete: "cascade" } as const;
 
@@ -15,22 +15,45 @@ export const helpdeskSchema = {
   [MODELS.contact]: {
     fields: {
       scopeKey: required,
-      /** `user:<id>` or `email:<sha256 of the address>`: what makes a contact the same contact. */
+      /**
+       * What makes a contact the same contact: `user:<id>` or `email:<sha256 of the address>`.
+       * `merged:<id>` and `deleted:<id>` once it has given that up.
+       */
       identityKey: required,
       email: required,
       emailVerified: { type: "boolean", required: true },
       name: optional,
       userId: { ...optional, references: user, index: true },
+      // Required with a default, so that existing rows get 0. Incrementing NULL gives NULL.
+      version: { type: "number", required: true, defaultValue: 0 },
+      // No foreign key: a contact and those merged into it are deleted together.
+      mergedIntoId: optional,
+      mergedAt: { type: "date", required: false },
+      deletedAt: { type: "date", required: false },
       createdAt: date,
     },
     indexes: [
       { fields: ["scopeKey", "identityKey"], unique: true },
       { fields: ["scopeKey", "createdAt"] },
+      { fields: ["scopeKey", "mergedIntoId"] },
     ],
+  },
+  /** One row per scope: the last ticket number that was given out. */
+  [MODELS.counter]: {
+    fields: {
+      scopeKey: { ...required, unique: true },
+      value: { type: "number", required: true },
+    },
   },
   [MODELS.ticket]: {
     fields: {
       scopeKey: required,
+      number: { type: "number", required: false },
+      /**
+       * `<scopeKey>#<number>`. Better Auth refuses a unique compound index over an optional
+       * column, and tickets from 0.0.2 have no number.
+       */
+      numberKey: { ...optional, unique: true },
       contactId: { ...required, references: contact },
       subject: required,
       status: required,
@@ -48,6 +71,7 @@ export const helpdeskSchema = {
       { fields: ["scopeKey", "updatedAt"] },
       { fields: ["scopeKey", "contactId"] },
       { fields: ["scopeKey", "assigneeId"] },
+      // None on `teamId`: on MySQL it is a TEXT column since 0.0.1, which cannot be indexed.
     ],
   },
   [MODELS.conversation]: {

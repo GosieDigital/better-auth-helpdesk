@@ -9,6 +9,20 @@ import type { helpdeskSchema } from "./schema.js";
 
 type Awaitable<T> = T | Promise<T>;
 
+/**
+ * Connects the application's own users and roles to the helpdesk. No other Better Auth plugin is
+ * involved. It gets no session, because it also answers whether somebody can be assigned a ticket.
+ *
+ * Return the helpdesk roles of the user. Null or an empty list: not an agent.
+ */
+export type HelpdeskRoleResolver = (input: {
+  /** Read from the database, with the additional fields of the application. */
+  user: User & Record<string, unknown>;
+  scope: HelpdeskScope;
+  /** The user's Better Auth organization role. Null in single-tenant mode. */
+  organizationRole: string | null;
+}) => Awaitable<string | readonly string[] | null>;
+
 export interface HelpdeskOptions {
   /**
    * - `"single"` (default): one helpdesk for the whole application.
@@ -24,7 +38,7 @@ export interface HelpdeskOptions {
     /**
      * Maps Better Auth roles to helpdesk roles. The Better Auth role is the member's
      * organization role in organization mode, and `user.role` from the `admin()` plugin
-     * in single-tenant mode. Replaces the default: `{ owner: "admin", admin: "admin" }`.
+     * in single-tenant mode, if you use that plugin. Replaces the default: `{ owner: "admin", admin: "admin" }`.
      */
     roleMapping?: Readonly<Record<string, string>>;
     /**
@@ -32,15 +46,10 @@ export interface HelpdeskOptions {
      * organization mode it only runs for verified members, so it cannot open a
      * helpdesk to outsiders.
      */
-    resolveRoles?: (input: {
-      user: User & Record<string, unknown>;
-      scope: HelpdeskScope;
-      /** The user's Better Auth organization role. Null in single-tenant mode. */
-      organizationRole: string | null;
-    }) => Awaitable<string | readonly string[] | null>;
+    resolveRoles?: HelpdeskRoleResolver;
   };
 
-  /** Adds or replaces helpdesk roles. Built in: `admin`, `agent`, `viewer`. */
+  /** Adds or replaces helpdesk roles. Built in: `admin`, `agent`, `viewer`, `restricted`. */
   roles?: HelpdeskRoles;
 
   customers?: {

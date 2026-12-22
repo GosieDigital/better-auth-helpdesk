@@ -21,3 +21,9 @@ test("the source imports neither the admin plugin nor any other", async () => {
     );
   }
 });
+
+test("no query has an OR, which another adapter could join with the scope filter", async () => {
+  for await (const file of new Glob("src/**/*.ts").scan()) {
+    expect([file, (await Bun.file(file).text()).includes("connector:")]).toEqual([file, false]);
+  }
+});

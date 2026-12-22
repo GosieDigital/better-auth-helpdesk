@@ -40,6 +40,8 @@ const { data } = await client.helpdesk.customer.ticket.get({
   query: { ticketId: created.data.ticket.id },
 });
 assert.equal(data.subject, "Hello from the package");
+assert.equal(data.number, 1);
+assert.deepEqual(await auth.api.numberHelpdeskTickets(), { numbered: 0, done: true });
 assert.deepEqual(received, ["ticket.created"]);
 const runtime = process.versions.bun ? `Bun ${process.versions.bun}` : `Node ${process.version}`;
 console.log(`${runtime}: packed package works`);
