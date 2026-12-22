@@ -6,8 +6,7 @@ on:
   pull_request:
   # publish.yml runs these checks again before it packs.
   workflow_call:
-  # GitHub starts no workflows for pull requests opened by release.yml. Run this one by hand
-  # on the branch `changeset-release/main`.
+  # For the pull request opened by release.yml, if GitHub does not offer to approve its runs.
   workflow_dispatch:
 
 permissions: {}
@@ -125,10 +124,5 @@ jobs:
       - run: bun install --frozen-lockfile
       - name: Commit messages follow Conventional Commits
         run: bunx commitlint --from "$BASE_SHA" --to "$HEAD_SHA" --verbose
-      - name: Changes to src/ come with a changeset
-        run: |
-          if git cat-file -e "$BASE_SHA:package.json" 2>/dev/null; then
-            bunx changeset status --since="$BASE_SHA"
-          else
-            echo "First import of the package: 0.0.1 needs no changeset."
-          fi
+      - name: Changes that users notice come with a changeset
+        run: bash scripts/changeset-check.sh "$BASE_SHA"

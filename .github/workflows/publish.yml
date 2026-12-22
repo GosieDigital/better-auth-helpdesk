@@ -26,6 +26,7 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
+      actions: read # look up the protection of the environment `npm`
     outputs:
       publish-plan-artifact-id: ${{ steps.mode.outputs.publish-plan-artifact-id }}
     steps:
@@ -44,6 +45,7 @@ jobs:
         env:
           VERSION: ${{ inputs.version }}
           ENABLED: ${{ vars.NPM_PUBLISH_ENABLED }}
+          GH_TOKEN: ${{ github.token }}
       - run: bun install --frozen-lockfile
       - uses: changesets/action/select-mode@8e7ff653316c02f4d48119ea3c54515d9625d65a # v2.2.0
         id: mode
@@ -90,7 +92,10 @@ jobs:
     needs: pack
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    # Give this environment required reviewers: their approval is the last step before npm.
+    # Read again here: approval can come days later, and this job can be re-run on its own.
+    if: vars.NPM_PUBLISH_ENABLED == 'true' && github.ref == 'refs/heads/main'
+    # Its required reviewers approve the last step before npm. `guard` checks that there are any,
+    # because GitHub would create a missing environment without protection.
     environment: npm
     permissions:
       contents: write # create the Git tag and the GitHub release
