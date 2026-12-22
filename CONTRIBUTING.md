@@ -56,7 +56,7 @@ a hook only delays the answer. A Git client that does not find `bun` needs its f
 
 ## Changesets
 
-A pull request that changes `src/` needs a changeset: what users will read in the changelog, and how big the change is.
+A pull request that changes `src/`, or the dependencies, exports or engines in `package.json`, needs a changeset: what users will read in the changelog, and how big the change is.
 
 ```bash
 bun run changeset
