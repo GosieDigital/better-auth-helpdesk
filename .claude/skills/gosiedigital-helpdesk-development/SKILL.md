@@ -22,8 +22,9 @@ is deliberately later: `docs/ROADMAP.md`.
 
 - **Scope:** store the id the database returned, never the one the client sent. A new repository
   method takes `scope` first, or is documented as *system* in the contract.
-- **`where` clauses cannot nest.** One `OR` clause changes the meaning of the whole list, so it could
-  void the scope filter. Do not use `connector: "OR"`.
+- **`where` clauses cannot nest, and we never use `connector: "OR"`.** The bundled adapters read a list as
+  `(every AND) AND (any OR)`, but Better Auth does not document it, and an adapter that joins them
+  differently would void the scope filter. See ADR 0008.
 - **Transactions:** inside `repository.transaction`, use only the repository you are given. The outer
   one deadlocks on single-connection databases. The callback may run twice, so keep side effects out.
   Hooks run before it, deliveries after it.

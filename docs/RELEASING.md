@@ -62,5 +62,9 @@ Running the workflow again does not help, because npm already has the version.
 | minor     | 0.1.0      | New features. **Before 1.0 also breaking changes**      |
 | major     | 1.0.0      | Before 1.0: only the decision to declare the API stable |
 
+**Exception: 0.0.3.** It adds features, changes the database schema and breaks some custom roles and repositories, so by
+this table it would be 0.1.0. It is released as a patch on purpose: 0.1.0 is reserved for the next product milestone. Its
+changesets say `patch`, and its changelog starts with the migration. The table applies again to every later version.
+
 Changesets does not treat versions below 1.0 differently, so choosing "major" for a breaking change really releases
 1.0.0.

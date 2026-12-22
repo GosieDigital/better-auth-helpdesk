@@ -10,8 +10,11 @@ Columns and indexes are in [`src/plugin/schema.ts`](../src/plugin/schema.ts). Re
 - Every table has `scopeKey`, and every compound index a tenant query uses starts with it.
 - `dedupeKey` is always filled, with a random value if the caller gave no idempotency key: a unique
   index over NULLs does not behave the same in every database.
-- Foreign keys cascade from ticket to conversation to message only. References to users become NULL
-  when the user is deleted; the texts they wrote stay.
+- Foreign keys cascade from ticket to conversation to message only.
+- **On MySQL, Better Auth's own migration creates no foreign keys.** Nothing here relies on them: what is deleted is
+  deleted table by table.
+- When Better Auth deletes a user, references to them become NULL; the texts they wrote stay. The plugin does this itself,
+  because of MySQL. Deleting the row of a user by other means leaves the old id there.
 - There is deliberately no foreign key to `organization`: single-tenant mode has no such table. After
   deleting an organization, call `auth.api.purgeHelpdeskOrganization`.
 

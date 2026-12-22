@@ -45,3 +45,13 @@ adapter. Any number of processes can run it.
 | [0004](DECISIONS/0004-transactions-and-outbox.md)     | Adapter transactions and an outbox                            |
 | [0005](DECISIONS/0005-cursor-without-nested-where.md) | Cursors without a nested where                                |
 | [0006](DECISIONS/0006-dependencies-and-esm.md)        | zod as a regular dependency, ESM only                         |
+| [0007](DECISIONS/0007-ticket-numbers.md)              | Ticket numbers from a counter row per scope                   |
+| [0008](DECISIONS/0008-ticket-visibility.md)           | Restricted access as narrower permissions, one view at a time |
+| [0009](DECISIONS/0009-contact-lifecycle.md)           | Merged contacts stay; linking needs its own proof             |
+
+## What the plugin needs from Better Auth
+
+Better Auth itself, and nothing else. `organization()` is needed only for `tenancy: "organization"`. **The `admin()`
+plugin is never needed:** nothing imports it, and no table, endpoint or role of it is assumed. If it is installed, its
+`user.role` can be mapped to helpdesk roles. Without it, `agents.resolveRoles` connects whatever user and role system the
+application has, and `agents.userIds` names agents directly.
