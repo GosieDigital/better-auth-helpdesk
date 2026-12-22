@@ -24,6 +24,16 @@ repeat others.
 - **Not on Better Auth's memory adapter.** It sorts with `localeCompare` but compares by character code, so items of
   one timestamp can be missing or appear twice.
 
+## Not signed
+
+A cursor is encoded, not authenticated. A malformed one, or one of another sort order, is refused. A well-formed one
+that we never issued is accepted, and means "start here". That is harmless: scope, owner and visibility are part of
+every `where`, whatever the cursor says, and a caller may read the whole list anyway. It holds the id and the date of
+an item that the caller has just received, so it reveals nothing either.
+
+A signature would need a key, its rotation, and an error for every cursor older than that, and protect nothing. This
+changes if a cursor ever carries something the server relies on, such as a filter or a scope.
+
 ## In 0.0.1: a list of ids
 
 The cursor listed every id already returned for its date. With about 150 rows of one timestamp it exceeded the

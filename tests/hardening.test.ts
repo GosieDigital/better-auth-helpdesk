@@ -223,6 +223,39 @@ describe("found in the 0.0.2 reliability review", () => {
     expect((await read(theirs)).id).toBe(theirs.ticket.id);
   });
 
+  test("a made-up cursor shows a customer nothing but their own public data", async () => {
+    const auth = await createAuth(everyoneIsAgent);
+    const [ada, eve] = [await signUp(auth), await signUp(auth)];
+    const file = (headers: Headers, subject: string) =>
+      auth.api.createHelpdeskCustomerTicket({ body: { subject, body: subject }, headers });
+    const foreign = await file(ada.headers, "of Ada");
+    const own = await file(eve.headers, "of Eve");
+    const conversationId = own.conversation.id;
+    const { message: note } = await auth.api.sendHelpdeskMessage({
+      body: { conversationId, body: "note", visibility: "internal" },
+      headers: ada.headers,
+    });
+    const cursor = (...position: [string, string, number]) =>
+      btoa(encodeURIComponent(JSON.stringify(position)));
+    for (const id of [foreign.ticket.id, note.id, "anything"]) {
+      for (const [shift, count] of [
+        [-60_000, 0],
+        [60_000, 1],
+      ] as const) {
+        const tickets = await auth.api.listHelpdeskCustomerTickets({
+          query: { cursor: cursor("createdAt:desc", id, Date.now() + shift) },
+          headers: eve.headers,
+        });
+        expect(tickets.items.map(({ subject }) => subject)).toEqual(["of Eve"].slice(0, count));
+        const messages = await auth.api.listHelpdeskCustomerMessages({
+          query: { conversationId, cursor: cursor("createdAt:asc", id, Date.now() - shift) },
+          headers: eve.headers,
+        });
+        expect(messages.items.map(({ body }) => body)).toEqual(["of Eve"].slice(0, count));
+      }
+    }
+  });
+
   test("a token of the other tenancy mode is refused", async () => {
     const database = new Database(":memory:");
     const customers = { allowAnonymous: true, canSubmit: () => true };

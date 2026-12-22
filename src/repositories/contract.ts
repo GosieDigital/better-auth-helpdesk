@@ -11,8 +11,9 @@ import type { HelpdeskEvent, HelpdeskEventActor, NewHelpdeskEvent } from "../eve
  * - Methods return `null` for "not found"; they throw only for infrastructure failures.
  * - `dedupeKey` and `tokenHash` are unique. A `create` that repeats one must throw: this is
  *   what decides between two identical requests that race.
- * - Lists return every record once, also when many share the same sort value. A cursor that
- *   the repository did not issue for this list throws `HelpdeskError("INVALID_CURSOR")`.
+ * - Lists return every record once, also when many share the same sort value. A malformed
+ *   cursor, or one of another sort order, throws `HelpdeskError("INVALID_CURSOR")`. Clients can
+ *   make up a well-formed one, so it must never widen what the scope and the filters allow.
  * - Methods marked *system* have no scope argument. They serve the outbox worker and
  *   token resolution, and are never reachable with a client-supplied scope.
  */

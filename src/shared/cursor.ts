@@ -16,7 +16,11 @@ const MAX_TIME = 3e13;
 export const encodeCursor = (tag: string, { time, id }: Cursor): string =>
   btoa(encodeURIComponent(JSON.stringify([tag, id, time])));
 
-/** `tag` names the sort order; a cursor from a differently sorted list is rejected. */
+/**
+ * `tag` names the sort order; a cursor from a differently sorted list is rejected. Only the shape
+ * is checked: a cursor is a position that the client chooses, not a proof of anything. What the
+ * list may contain is decided by its `where`, never by the cursor.
+ */
 export function decodeCursor(tag: string, cursor: string): Cursor {
   try {
     const [actualTag, id, time] = JSON.parse(decodeURIComponent(atob(cursor)));

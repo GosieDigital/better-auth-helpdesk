@@ -247,7 +247,7 @@ describe("single tenant", () => {
     expect((await send()).message.id).toBe((await send()).message.id);
   });
 
-  test("validates input and rejects a tampered cursor", async () => {
+  test("validates input and rejects a malformed cursor", async () => {
     const { headers } = agent;
     const list = (query: string) =>
       http(auth, "GET", `/helpdesk/ticket/list?${query}`, { headers });

@@ -20,6 +20,9 @@ public issue.
   contract marks them.
 - A record in another tenant gives the same answer as one that does not exist. So does an organization you
   are not a member of.
+- A pagination cursor is not signed, and clients can make one up. It only says where in a list to start. The scope,
+  the owner and the visibility are filters of every query, so a made-up cursor shows nothing that the first page
+  would not lead to.
 - In single-tenant mode an `organizationId` in the request is ignored.
 
 ## Customers

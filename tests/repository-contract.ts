@@ -227,7 +227,7 @@ export function repositoryContract(
       expect(ids.filter((id) => before.includes(id)).sort()).toEqual([...before].sort());
     });
 
-    test("refuses cursors it did not issue", async () => {
+    test("refuses cursors that are malformed, out of range or of another sort order", async () => {
       const scope: HelpdeskScope = { type: "organization", id: "cursors" };
       for (let i = 0; i < 2; i++) await ticketIn(scope);
       const list = (cursor: string) =>
@@ -256,6 +256,28 @@ export function repositoryContract(
       ]) {
         await expect(list(cursor)).rejects.toMatchObject({ code: "INVALID_CURSOR" });
       }
+    });
+
+    test("takes a made-up cursor as a position, and only within the scope and the filters", async () => {
+      const scope: HelpdeskScope = { type: "organization", id: "made-up" };
+      const time = new Date("2026-01-01T00:00:00.000Z");
+      const mine = await ticketIn(scope, time);
+      const later = await ticketIn(scope, new Date(time.getTime() + 1000));
+      const foreign = await ticketIn({ type: "organization", id: "made-up-too" }, time);
+      const list = async (id: string, at: number, contactId?: string) => {
+        const cursor = btoa(encodeURIComponent(JSON.stringify(["createdAt:asc", id, at])));
+        const query = { limit: 10, sortBy: "createdAt", order: "asc", cursor } as const;
+        const page = await repo.tickets.list(scope, { ...query, ...(contactId && { contactId }) });
+        return page.items.map((ticket) => ticket.id);
+      };
+      // Another tenant's id and time are a position like any other.
+      for (const id of [foreign.id, later.id]) {
+        expect(await list(id, time.getTime() - 1)).toEqual([mine.id, later.id]);
+        expect(await list(id, time.getTime() - 1, foreign.contactId)).toEqual([]);
+        expect(await list(id, time.getTime() + 1)).toEqual([later.id]);
+        expect(await list(id, time.getTime() + 1000 + 1)).toEqual([]);
+      }
+      expect(await list(foreign.id, time.getTime())).not.toContain(foreign.id);
     });
 
     test("lists messages by visibility", async () => {
