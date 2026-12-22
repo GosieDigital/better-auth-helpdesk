@@ -3,8 +3,9 @@ import { betterAuth } from "better-auth";
 import { getMigrations } from "better-auth/db/migration";
 import { Pool } from "pg";
 import { signUp } from "./harness.js";
-import { integrationOptions } from "./integration-options.js";
+import { integrationOptions, organizationOptions } from "./integration-options.js";
 import { integrationSuite } from "./integration-suite.js";
+import { organizationSuite } from "./organization-suite.js";
 
 // Not part of `bun test tests`: needs a server. Fails rather than skips without one, so
 // a green run always means PostgreSQL was tested. Works in its own schemas.
@@ -19,12 +20,13 @@ for (const generateId of [undefined, "uuid", "serial"] as const) {
     await pool.query(`DROP SCHEMA ${schema} CASCADE`);
     await pool.end();
   });
-  const options = integrationOptions(pool, {}, generateId);
+  const options = organizationOptions(pool, {}, generateId);
   await (await getMigrations(options)).runMigrations();
   integrationSuite(`PostgreSQL, ${generateId ?? "default"} ids`, pool, generateId);
+  organizationSuite(`PostgreSQL, ${generateId ?? "default"} ids`, pool, generateId);
 
   test(`pages through microseconds that other tools wrote, with ${generateId ?? "default"} ids`, async () => {
-    const auth = betterAuth(options);
+    const auth = betterAuth(integrationOptions(pool, {}, generateId));
     const { id, headers } = await signUp(auth);
     const file = () =>
       auth.api.createHelpdeskCustomerTicket({ body: { subject: "S", body: "B" }, headers });

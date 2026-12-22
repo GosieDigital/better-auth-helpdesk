@@ -6,6 +6,7 @@ import { prismaAdapter } from "better-auth/adapters/prisma";
 import { signUp } from "../harness.js";
 import { integrationOptions } from "../integration-options.js";
 import { integrationSuite } from "../integration-suite.js";
+import { organizationSuite } from "../organization-suite.js";
 import { PrismaClient as MysqlClient } from "./generated/prisma-mysql/client/client.js";
 import { PrismaClient as PgClient } from "./generated/prisma-postgresql/client/client.js";
 
@@ -13,10 +14,8 @@ import { PrismaClient as PgClient } from "./generated/prisma-postgresql/client/c
 const pg = new PgClient({
   adapter: new PrismaPg({ connectionString: process.env.PRISMA_PG_URL }),
 });
-integrationSuite(
-  "Prisma on PostgreSQL",
-  prismaAdapter(pg, { provider: "postgresql", transaction: true }),
-);
+for (const suite of [integrationSuite, organizationSuite])
+  suite("Prisma on PostgreSQL", prismaAdapter(pg, { provider: "postgresql", transaction: true }));
 
 const mysql = new MysqlClient({
   adapter: new PrismaMariaDb((process.env.PRISMA_MYSQL_URL ?? "").replace("mysql:", "mariadb:")),
