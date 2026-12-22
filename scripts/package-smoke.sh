@@ -19,6 +19,8 @@ node_smoke() {
   npm install --silent --no-audit --no-fund "$tarball" "better-auth@$better_auth"
   cp "$root/tests/package/run.mjs" .
   node --no-warnings run.mjs
+  copies=$(find . -type d -path '*/node_modules/better-call' | wc -l)
+  [ "$copies" = 1 ] || { echo "npm installed $copies copies of better-call"; exit 1; }
 }
 
 strict_types() {

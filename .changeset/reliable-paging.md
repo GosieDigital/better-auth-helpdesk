@@ -11,6 +11,7 @@ A reliability release. There is nothing to migrate.
 - Messages that contain NUL characters can be stored on PostgreSQL. The characters are removed.
 - Visitors' access tokens stop working as soon as their organization is deleted, not only once its helpdesk is purged.
 - A custom role without `ticket:read` could still see a ticket in the answer when it changed one or wrote a message.
+- A fresh `npm install` no longer adds a second copy of `better-call`.
 - A repeated request with an idempotency key gets the stored message even if the ticket was closed in the meantime.
 
 **Changed**
