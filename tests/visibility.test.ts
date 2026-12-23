@@ -9,7 +9,15 @@ import {
   type Ticket,
   type TicketView,
 } from "../src/index.js";
-import { codeOf, createAuth, createOrganization, http, signUp, type TestUser } from "./harness.js";
+import {
+  adapterOf,
+  codeOf,
+  createAuth,
+  createOrganization,
+  http,
+  signUp,
+  type TestUser,
+} from "./harness.js";
 
 const READS = [
   "ticket:read",
@@ -480,6 +488,99 @@ describe("a restricted agent", () => {
       expect(await count()).toBe(3);
     });
   }
+
+  test("writes nothing to a ticket that another team gets at that moment", async () => {
+    let between = async () => {};
+    /** Once: the change itself runs the hooks too. */
+    const meanwhile = () => {
+      const run = between;
+      between = async () => {};
+      return run();
+    };
+    const context = await setup({ beforeMessageSend: meanwhile, beforeTicketUpdate: meanwhile });
+    const { auth, api, organizationId, rita, boss, blue, file, assign, red } = context;
+    const { headers } = rita;
+    // Opening a conversation has no hook. This is after it has read the ticket, and before it writes.
+    const adapter = await adapterOf(auth);
+    const transaction = adapter.transaction.bind(adapter);
+    const beforeTransaction = () => {
+      adapter.transaction = async (work) => {
+        adapter.transaction = transaction;
+        await meanwhile();
+        return transaction(work);
+      };
+    };
+    const inOrg = { organizationId };
+    for (const [refusal, write, prepare] of [
+      [
+        "CONVERSATION_NOT_FOUND",
+        ({ conversationId }: Target) =>
+          api.sendHelpdeskMessage({ body: { ...inOrg, conversationId, body: "LATE" }, headers }),
+      ],
+      [
+        // Its version decides here. Whoever looks again no longer finds it.
+        "TICKET_CONFLICT",
+        ({ ticketId }: Target) =>
+          api.updateHelpdeskTicket({ body: { ...inOrg, ticketId, subject: "LATE" }, headers }),
+      ],
+      [
+        "TICKET_NOT_FOUND",
+        ({ ticketId }: Target) =>
+          api.createHelpdeskConversation({
+            body: { ...inOrg, ticketId, channel: "late" },
+            headers,
+          }),
+        beforeTransaction,
+      ],
+    ] as const) {
+      const target = await file({ teamId: red });
+      const { ticketId, conversationId } = target;
+      const written = async () => [
+        (await api.getHelpdeskTicket({ query: { ...inOrg, ticketId }, headers: boss })).subject,
+        (await api.listHelpdeskConversations({ query: { ...inOrg, ticketId }, headers: boss }))
+          .items.length,
+        (await api.listHelpdeskMessages({ query: { ...inOrg, conversationId }, headers: boss }))
+          .items.length,
+      ];
+      let moved = false;
+      // The assignee stays nobody. Only the team changes.
+      between = async () => {
+        await assign(ticketId, { teamId: blue });
+        moved = true;
+      };
+      prepare?.();
+      expect(await codeOf(write(target))).toBe(refusal);
+      expect(moved).toBe(true);
+      expect(await written()).toEqual(["SUBJECT", 1, 1]);
+    }
+  });
+});
+
+test("a ticket of a deleted team is in no team's list and does not count as unassigned", async () => {
+  // How it is today, not how it must be: see HD-08. A change should be a decision.
+  const { api, organizationId, boss, rita, colleague, red, tickets, list } = await setup();
+  const { ticketId } = tickets.team;
+  expect(await list({ view: "team" })).toEqual([ticketId]);
+  await api.removeTeam({ body: { teamId: red, organizationId }, headers: boss });
+
+  for (const { headers } of [rita, colleague]) {
+    expect(await list({ view: "team" }, headers)).not.toContain(ticketId);
+  }
+  expect(await list({ view: "unassigned" }, boss)).toEqual([tickets.free.ticketId]);
+  const query = { organizationId, ticketId };
+  expect(await codeOf(api.getHelpdeskTicket({ query, headers: rita.headers }))).toBe(
+    "TICKET_NOT_FOUND",
+  );
+
+  // With `ticket:read` it is found, also by the team that no longer exists, and can be repaired.
+  expect(await list({}, boss)).toContain(ticketId);
+  expect(await list({ teamId: red }, boss)).toEqual([ticketId]);
+  expect(await api.getHelpdeskTicket({ query, headers: boss })).toMatchObject({
+    assigneeId: null,
+    teamId: red,
+  });
+  await api.assignHelpdeskTicket({ body: { ...query, teamId: null }, headers: boss });
+  expect(await list({ view: "unassigned" }, boss)).toContain(ticketId);
 });
 
 test("a full agent may narrow a list to their tickets or teams", async () => {

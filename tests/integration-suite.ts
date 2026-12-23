@@ -69,6 +69,31 @@ export function integrationSuite(
       }
     });
 
+    test("one idempotency key in two conversations is two messages", async () => {
+      const { auth, headers, create, messages } = await setup();
+      const { ticket, conversation } = await create();
+      // Of one ticket: nothing but the conversation tells the two apart.
+      const second = await auth.api.createHelpdeskConversation({
+        body: { ticketId: ticket.id, channel: "phone" },
+        headers,
+      });
+      const send = async (conversationId: string) =>
+        (
+          await auth.api.sendHelpdeskMessage({
+            body: { conversationId, body: "Hi", idempotencyKey: "same-key" },
+            headers,
+          })
+        ).message;
+      const sent = [await send(conversation.id), await send(second.id)];
+      expect(sent.map(({ conversationId }) => conversationId)).toEqual([
+        conversation.id,
+        second.id,
+      ]);
+      expect(sent[0]?.id).not.toBe(sent[1]?.id as string);
+      expect((await messages(second.id)).map(({ id }) => id)).toEqual([sent[1]?.id as string]);
+      expect((await send(second.id)).id).toBe(sent[1]?.id as string);
+    });
+
     test("concurrent messages are all stored", async () => {
       const { auth, headers, create, messages } = await setup();
       const { ticket, conversation } = await create();
@@ -608,6 +633,72 @@ export function integrationSuite(
       await writing;
       const query = { conversationId: conversation.id, limit: 5, order: "asc" } as const;
       expect((await store.messages.list(scope, query)).items).toEqual([]);
+    });
+
+    test("erasing locks the tickets before it reads anything", async () => {
+      // On MySQL, the first read fixes what all later ones see. A conversation that is committed
+      // after it would stay. The order is forced here, so nothing depends on how long things take.
+      const { contact, file } = await desk();
+      const adapter = (await instance().$context).adapter as unknown as DBAdapter;
+      const scope = { type: "instance", id: "default" } as const;
+      const { id: contactId } = await contact();
+      const { ticket } = await file(contactId);
+      const [locked, reached] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+      // SQLite has one connection: the erasure begins when the other transaction has ended.
+      if (name.includes("SQLite")) reached.resolve();
+
+      const writing = createBetterAuthRepository(adapter).transaction(async (tx) => {
+        await tx.tickets.update(scope, ticket.id, {});
+        locked.resolve();
+        await reached.promise;
+        const conversation = await tx.conversations.create(scope, {
+          ticketId: ticket.id,
+          contactId,
+          channel: "late",
+          createdAt: new Date(),
+        });
+        await tx.messages.create(scope, {
+          conversationId: conversation.id,
+          authorType: "contact",
+          authorUserId: null,
+          authorContactId: contactId,
+          visibility: "public",
+          body: "Late",
+          createdAt: new Date(),
+          dedupeKey: crypto.randomUUID(),
+        });
+        return conversation.id;
+      });
+
+      const erasing = createBetterAuthRepository({
+        ...adapter,
+        transaction: (work) =>
+          adapter.transaction((trx) =>
+            work({
+              ...trx,
+              // The writer goes on as soon as the erasure asks for the lock that the writer holds.
+              updateMany(query) {
+                if (query.model === "helpdeskTicket") reached.resolve();
+                return trx.updateMany(query);
+              },
+              // Whoever reads without that lock has read before the writer commits.
+              async findMany<T>(query: Parameters<typeof trx.findMany>[0]) {
+                const rows = await trx.findMany<T>(query);
+                reached.resolve();
+                await writing;
+                return rows;
+              },
+            }),
+          ),
+      });
+      await locked.promise;
+      await erasing.transaction((tx) => tx.contacts.erase(scope, contactId));
+      const conversationId = await writing;
+      const store = await repository();
+      expect(await store.conversations.findById(scope, conversationId)).toBeNull();
+      const query = { conversationId, limit: 5, order: "asc" } as const;
+      expect((await store.messages.list(scope, query)).items).toEqual([]);
+      expect(await store.contacts.findById(scope, contactId)).toBeNull();
     });
 
     test("deleting a contact covers what 0.0.2 filed for one that was merged into it", async () => {

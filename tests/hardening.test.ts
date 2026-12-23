@@ -279,3 +279,100 @@ describe("found in the 0.0.2 reliability review", () => {
     }
   });
 });
+
+describe("missed by the tests of 0.0.3", () => {
+  test("an agent's revoked session is refused although the cookie cache still holds it", async () => {
+    const auth = await createAuth(everyoneIsAgent, {
+      session: { cookieCache: { enabled: true, maxAge: 300 } },
+    });
+    const { headers } = await signUp(auth);
+    const { ticket } = await auth.api.ingestHelpdeskTicket({
+      body: { email: "c@example.com", subject: "S", body: "B" },
+    });
+    const statuses = async () => [
+      (await http(auth, "GET", `/helpdesk/ticket/get?ticketId=${ticket.id}`, { headers })).status,
+      (
+        await http(auth, "POST", "/helpdesk/ticket/update", {
+          headers,
+          body: { ticketId: ticket.id, priority: "high" },
+        })
+      ).status,
+    ];
+    expect(await statuses()).toEqual([200, 200]);
+    (auth.options.database as unknown as Database).run("DELETE FROM session");
+    // Better Auth itself still accepts the cookie, or this would prove nothing.
+    expect(await auth.api.getSession({ headers })).not.toBeNull();
+    expect(await statuses()).toEqual([401, 401]);
+  });
+
+  test("an agent's idempotency key counts for each organization separately", async () => {
+    const auth = await createAuth({ tenancy: "organization" });
+    const [here, there] = [
+      await createOrganization(auth, "here"),
+      await createOrganization(auth, "there"),
+    ];
+    // The same person: the key belongs to its user as well, which would hide the mistake.
+    const { headers } = await there.join("admin", here.owner);
+    const contactIn = async (organizationId: string) =>
+      (
+        await auth.api.createHelpdeskContact({
+          body: { organizationId, email: "c@example.com" },
+          headers,
+        })
+      ).contact.id;
+    const contacts = { [here.id]: await contactIn(here.id), [there.id]: await contactIn(there.id) };
+    const file = async (organizationId: string) =>
+      (
+        await auth.api.createHelpdeskTicket({
+          body: {
+            organizationId,
+            contactId: contacts[organizationId] as string,
+            subject: "S",
+            body: "B",
+            idempotencyKey: "same-key",
+          },
+          headers,
+        })
+      ).ticket;
+    const [mine, theirs] = [await file(here.id), await file(there.id)];
+    expect(theirs.id).not.toBe(mine.id);
+    expect([mine.contactId, theirs.contactId]).toEqual([
+      contacts[here.id] as string,
+      contacts[there.id] as string,
+    ]);
+    expect([(await file(here.id)).id, (await file(there.id)).id]).toEqual([mine.id, theirs.id]);
+  });
+
+  test("a mail that reaches two organizations is a ticket in both", async () => {
+    const auth = await createAuth({ tenancy: "organization" });
+    const [here, there] = [
+      await createOrganization(auth, "here"),
+      await createOrganization(auth, "there"),
+    ];
+    const deliver = async (organizationId: string) =>
+      (
+        await auth.api.ingestHelpdeskTicket({
+          body: {
+            organizationId,
+            email: "c@example.com",
+            subject: "S",
+            body: "B",
+            idempotencyKey: "<message-id@example.com>",
+          },
+        })
+      ).ticket;
+    const [mine, theirs] = [await deliver(here.id), await deliver(there.id)];
+    expect(theirs.id).not.toBe(mine.id);
+    for (const [{ id: organizationId, owner }, ticket] of [
+      [here, mine],
+      [there, theirs],
+    ] as const) {
+      const { items } = await auth.api.listHelpdeskTickets({
+        query: { organizationId },
+        headers: owner.headers,
+      });
+      expect(items.map(({ id }) => id)).toEqual([ticket.id]);
+      expect((await deliver(organizationId)).id).toBe(ticket.id);
+    }
+  });
+});
