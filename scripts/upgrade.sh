@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Upgrades databases that the published 0.0.2 created and filled: with Better Auth's own migration
-# on SQLite, PostgreSQL and MySQL, and with the ones that Drizzle and Prisma generate.
+# on SQLite, PostgreSQL and MySQL, and with the ones that Drizzle and Prisma generate. Also checks
+# what docs/UPGRADING.md says about databases that this version creates.
 # Needs the same servers as orm.sh.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-extra_databases=(native)
+extra_databases=(native fresh)
 source scripts/orm-lib.sh
 
 published=0.0.2
@@ -12,6 +13,9 @@ bun add --dev --exact --silent "helpdesk-published@npm:@gosiedigital/better-auth
 export NATIVE_PG_URL NATIVE_MYSQL_URL
 NATIVE_PG_URL=$(with_database "$TEST_POSTGRES_URL" "native_$suffix")
 NATIVE_MYSQL_URL=$(with_database "$TEST_MYSQL_URL" "native_$suffix")
+export FRESH_PG_URL FRESH_MYSQL_URL
+FRESH_PG_URL=$(with_database "$TEST_POSTGRES_URL" "fresh_$suffix")
+FRESH_MYSQL_URL=$(with_database "$TEST_MYSQL_URL" "fresh_$suffix")
 
 out=tests/upgrade/generated
 mkdir -p "$out"

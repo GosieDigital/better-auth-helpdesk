@@ -209,3 +209,37 @@ export async function verify(connect: Connect, before: Before) {
     before.tickets.length + before.inOrganization.length - 2,
   );
 }
+
+/**
+ * A database that this version created with Better Auth's own migration. This version works on it.
+ * 0.0.2 cannot add contacts until `version` has a default, as docs/UPGRADING.md says.
+ */
+export async function verifyFresh(connect: Connect, setDefault?: () => Promise<unknown>) {
+  const { api } = open("current", connect).auth;
+  const { headers } = await signUp(open("current", connect).auth);
+  const mail = (email: string) => ({ email, subject: "S", body: "B" });
+  const { ticket } = await api.ingestHelpdeskTicket({ body: mail("one@example.com") });
+  const { contactId } = ticket;
+  const contact = await api.getHelpdeskContact({ query: { contactId }, headers });
+  expect(contact.version).toBe(0);
+  const updated = await api.updateHelpdeskContact({
+    body: { contactId, name: "Known", expectedVersion: 0 },
+    headers,
+  });
+  expect(updated.version).toBe(1);
+  const other = await api.ingestHelpdeskTicket({ body: mail("two@example.com") });
+  const body = { sourceId: contactId, targetId: other.ticket.contactId };
+  expect((await api.mergeHelpdeskContacts({ body, headers })).version).toBe(0);
+
+  const file = (email: string) =>
+    open("published", connect).auth.api.ingestHelpdeskTicket({ body: mail(email) });
+  await expect(file("three@example.com")).rejects.toThrow(/version/);
+  if (!setDefault) return;
+  await setDefault();
+  const filed = await file("three@example.com");
+  const { version } = await api.getHelpdeskContact({
+    query: { contactId: String(filed.ticket.contactId) },
+    headers,
+  });
+  expect(version).toBe(0);
+}

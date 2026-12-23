@@ -24,7 +24,9 @@ export const helpdeskSchema = {
       emailVerified: { type: "boolean", required: true },
       name: optional,
       userId: { ...optional, references: user, index: true },
-      // Required with a default, so that existing rows get 0. Incrementing NULL gives NULL.
+      // Required with a default, so that existing rows get 0. Incrementing NULL gives NULL. Better
+      // Auth's own migration writes the default when it adds the column, not when it creates the
+      // table. We always write a value; 0.0.2 does not. See docs/UPGRADING.md.
       version: { type: "number", required: true, defaultValue: 0 },
       // No foreign key: a contact and those merged into it are deleted together.
       mergedIntoId: optional,

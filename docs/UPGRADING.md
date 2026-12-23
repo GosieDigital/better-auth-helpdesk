@@ -22,6 +22,8 @@ PostgreSQL and MySQL, and Prisma on PostgreSQL.
   `contacts.update` needs the `version` you read, and `tickets.create` needs a `number`.
 - **A realtime provider** also receives `contact.updated`, `contact.merged`, `contact.deleted` and `contact.exported`. Their
   `data` has no `ticketId`.
+- **`resolveRoles` and `canSubmit`** now get the user's row from the database instead of the copy in the session. Fields
+  with `returned: false` are there now. A rule that relied on their absence has to be checked.
 - **`expectedVersion`:** opening a conversation now raises the ticket's version, as a message always did. A version read
   before that is answered with `TICKET_CONFLICT`.
 
@@ -29,7 +31,7 @@ PostgreSQL and MySQL, and Prisma on PostgreSQL.
 
 1. **Back up the database.**
 2. **Migrate it, before you deploy the new version:** `npx auth@latest migrate`, or `generate` and your ORM's migration.
-   0.0.2 keeps working on the new schema, so nothing has to stop for this.
+   0.0.2 keeps working on a database that was upgraded like this, so nothing has to stop for it.
 3. **Deploy 0.0.3** to every instance.
 4. **Number the existing tickets.** Until then their `number` is `null`, and tickets filed in the meantime get the lower
    numbers. If the order matters to you, do this before you let traffic in.
@@ -56,6 +58,9 @@ contact does delete it, and both kinds of deletion end its access tokens.
 
 ### Going back to 0.0.2
 
+This is for databases that 0.0.2 created and you upgraded. For one that 0.0.3 created, see
+[below](#a-database-that-003-created).
+
 Leave the new columns and the table where they are; 0.0.2 ignores them. After that:
 
 - Agents with the role `restricted` have no access, because 0.0.2 does not know the role.
@@ -64,6 +69,24 @@ Leave the new columns and the table where they are; 0.0.2 ignores them. After th
   The tickets stay where the merge put them.
 - Merging, anonymizing and erasing cannot be undone. Only your backup has the earlier state.
 - New tickets get no number. Run step 4 again after the next upgrade.
+
+### A database that 0.0.3 created
+
+0.0.2 was never meant to run on it. If Better Auth's own migration created it (`npx auth migrate`), 0.0.2 cannot add
+contacts: the column `helpdeskContact.version` is required, 0.0.2 does not know it, and Better Auth writes a column's
+default only when it adds the column to an existing table. 0.0.3 always writes the value, so it is not affected.
+
+If you need 0.0.2 on such a database, for example in a staging environment, give the column its default first:
+
+```sql
+-- PostgreSQL
+ALTER TABLE "helpdeskContact" ALTER COLUMN "version" SET DEFAULT 0;
+-- MySQL
+ALTER TABLE `helpdeskContact` ALTER COLUMN `version` SET DEFAULT 0;
+```
+
+SQLite cannot change a default. Create the database with 0.0.2 there and upgrade it. The schemas that `npx auth generate`
+writes for Drizzle and Prisma contain the default.
 
 ## From 0.0.1 to 0.0.2
 

@@ -17,6 +17,12 @@ const pg = new PgClient({
 for (const suite of [integrationSuite, organizationSuite])
   suite("Prisma on PostgreSQL", prismaAdapter(pg, { provider: "postgresql", transaction: true }));
 
+test("the generated schema gives `helpdeskContact.version` a default", async () => {
+  const rows = await pg.$queryRaw`SELECT column_default AS value FROM information_schema.columns
+    WHERE table_name = 'helpdeskContact' AND column_name = 'version'`;
+  expect(rows).toEqual([{ value: "0" }]);
+});
+
 const mysql = new MysqlClient({
   adapter: new PrismaMariaDb((process.env.PRISMA_MYSQL_URL ?? "").replace("mysql:", "mariadb:")),
 });
