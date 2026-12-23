@@ -20,7 +20,7 @@ Load the `gosiedigital-helpdesk-development` skill before changing `src/` or `te
 - `bun run test:compat`: the oldest supported Better Auth version, the current one and the beta.
   `test:package`: the packed tarball with npm, Bun and pnpm.
 - `TEST_POSTGRES_URL=... bun run test:postgres`: needs a disposable database. Also `test:mysql` with
-  `TEST_MYSQL_URL` (no database name), and `test:orm` with both.
+  `TEST_MYSQL_URL` (no database name), and `test:orm` and `test:upgrade` with both.
 
 ## Not obvious
 
@@ -33,4 +33,4 @@ Load the `gosiedigital-helpdesk-development` skill before changing `src/` or `te
 ## Where things are documented
 
 `docs/SPECIFICATION.md` scope and acceptance criteria · `ARCHITECTURE.md` · `DOMAIN-MODEL.md` glossary ·
-`DATABASE-DESIGN.md` · `SECURITY.md` · `COMPATIBILITY.md` · `ROADMAP.md` · `RELEASING.md` · `DECISIONS/` ADRs
+`DATABASE-DESIGN.md` · `SECURITY.md` · `COMPATIBILITY.md` · `UPGRADING.md` · `ROADMAP.md` · `RELEASING.md` · `DECISIONS/` ADRs

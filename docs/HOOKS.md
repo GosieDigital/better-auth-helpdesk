@@ -4,7 +4,8 @@ These are helpdesk hooks. Better Auth's own `hooks` and `databaseHooks` keep wor
 
 ## Before hooks: reject an operation
 
-`beforeTicketCreate`, `beforeTicketUpdate` (also for assignment), `beforeMessageSend`.
+`beforeTicketCreate`, `beforeTicketUpdate` (also for assignment), `beforeMessageSend`, `beforeContactMerge`,
+`beforeContactDelete` (the place for a legal hold; `mergedContacts` are deleted with the contact).
 
 ```ts
 import { HelpdeskError, helpdesk } from "@gosiedigital/better-auth-helpdesk";
@@ -24,7 +25,10 @@ helpdesk({
 - They cannot change the input: it has already been validated.
 - `HelpdeskError` and the `APIError` from `better-auth/api` reach the caller as thrown. Any other error also stops the
   operation, is logged, and reaches the caller only as `HOOK_FAILED`.
-- A repeated idempotent request returns the first result without running them again.
+- A repeated idempotent request returns the first result without running them again. A mail that is delivered again after
+  its contact was erased is not a repeat any more: it files a new ticket.
+- `beforeTicketCreate` runs a second time for one request if the visitor's contact is merged, deleted or given another
+  address at that moment. The ticket then goes to a new contact, which `input.contactId` names.
 - A ticket's first message runs `beforeTicketCreate`, not `beforeMessageSend`.
 
 ## Do not call the helpdesk inside a Better Auth transaction
@@ -36,15 +40,19 @@ detected; on SQLite they wait forever.
 
 ## After hooks: react to what happened
 
-| Hook                       | Event                  | When                                                                                  |
-| -------------------------- | ---------------------- | ------------------------------------------------------------------------------------- |
-| `afterTicketCreate`        | `ticket.created`       |                                                                                       |
-| `afterTicketUpdate`        | `ticket.updated`       | Subject, status or priority changed. Also when a customer's reply reopens the ticket. |
-| `afterTicketAssigned`      | `ticket.assigned`      | Agent or team changed.                                                                |
-| `afterTicketClosed`        | `ticket.closed`        | In addition to `ticket.updated`.                                                      |
-| `afterConversationCreated` | `conversation.created` |                                                                                       |
-| `afterMessageSend`         | `message.sent`         | An agent wrote. **Check `visibility`** before you notify a customer.                  |
-| `afterMessageReceived`     | `message.received`     | A customer wrote.                                                                     |
+| Hook                       | Event                  | When                                                                                                              |
+| -------------------------- | ---------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `afterTicketCreate`        | `ticket.created`       |                                                                                                                   |
+| `afterTicketUpdate`        | `ticket.updated`       | Subject, status or priority changed. Also when a customer's reply reopens the ticket.                             |
+| `afterTicketAssigned`      | `ticket.assigned`      | Agent or team changed.                                                                                            |
+| `afterTicketClosed`        | `ticket.closed`        | In addition to `ticket.updated`.                                                                                  |
+| `afterConversationCreated` | `conversation.created` |                                                                                                                   |
+| `afterMessageSend`         | `message.sent`         | An agent wrote. **Check `visibility`** before you notify a customer.                                              |
+| `afterMessageReceived`     | `message.received`     | A customer wrote.                                                                                                 |
+| `afterContactUpdate`       | `contact.updated`      | An agent changed name or address. Not when an account did.                                                        |
+| `afterContactMerge`        | `contact.merged`       | `sourceId` and `targetId`.                                                                                        |
+| `afterContactDelete`       | `contact.deleted`      | `mode` is `anonymize` or `erase`. Delete your own copies by its id: after `erase` you cannot look it up any more. |
+| `afterContactExport`       | `contact.exported`     | For every page of an export.                                                                                      |
 
 ```ts
 hooks: {
@@ -91,4 +99,4 @@ With `outbox: { dispatch: "manual" }` every delivery happens in the sweep, which
 requests on platforms without background tasks.
 
 Agents with `helpdesk:admin` can list dead events (`/helpdesk/event/list-dead`) and retry them
-(`/helpdesk/event/retry`). The error text is in the `lastError` column and your log, not in the response.
+(`/helpdesk/event/retry`). The error is in your log. The `lastError` column only has its name and code, because a message may name a person.

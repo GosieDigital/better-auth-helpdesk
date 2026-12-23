@@ -22,8 +22,9 @@ is deliberately later: `docs/ROADMAP.md`.
 
 - **Scope:** store the id the database returned, never the one the client sent. A new repository
   method takes `scope` first, or is documented as *system* in the contract.
-- **`where` clauses cannot nest.** One `OR` clause changes the meaning of the whole list, so it could
-  void the scope filter. Do not use `connector: "OR"`.
+- **`where` clauses cannot nest, and we never use `connector: "OR"`.** The bundled adapters read a list as
+  `(every AND) AND (any OR)`, but Better Auth does not document it, and an adapter that joins them
+  differently would void the scope filter. See ADR 0008.
 - **Transactions:** inside `repository.transaction`, use only the repository you are given. The outer
   one deadlocks on single-connection databases. The callback may run twice, so keep side effects out.
   Hooks run before it, deliveries after it.
@@ -47,14 +48,17 @@ code cannot do it. The gzip budget in `scripts/size.ts` fails the build; raise i
 ## Tests
 
 - Test first (`test-driven-development`). Use a real Better Auth instance from `tests/harness.ts`.
-- A storage behaviour goes in `tests/repository-contract.ts`, which also runs on PostgreSQL.
+- A storage behaviour goes in `tests/repository-contract.ts`, a race in `tests/integration-suite.ts`, teams in
+  `tests/organization-suite.ts`. All three run on every database.
+- Single-tenant tests run without `admin()` and `organization()`. Keep it that way.
 - A security rule needs a test that fails when the rule is deleted. Delete it once and look.
 - Before saying it works: `bun run check`. Before a release also `test:compat`, `test:package`,
   `test:postgres`.
 
 ## Adding things
 
-- **Endpoint:** `/helpdesk/<noun>/<verb>`, GET or POST; add GET paths to `pathMethods` in `client.ts`.
+- **Endpoint:** `/helpdesk/<noun>/<verb>`, GET or POST; add GET paths to `pathMethods` in `client.ts`, and a case to
+  `tests/visibility.test.ts`, which fails until you do.
 - **Permission:** `core/permissions.ts`, then decide which built-in roles get it, then `docs/PERMISSIONS.md`.
 - **Event:** `events/events.ts` and `AFTER_HOOKS`; the compiler finds the rest.
-- **Column:** optional, or existing installations cannot migrate.
+- **Column:** optional or with a `defaultValue`, or existing installations cannot migrate. `test:upgrade` shows it.

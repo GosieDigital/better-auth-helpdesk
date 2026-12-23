@@ -1,13 +1,18 @@
-import type { Dispatcher } from "../events/dispatcher.js";
 import type { NewHelpdeskEvent } from "../events/events.js";
-import type { HelpdeskBeforeHooks, TicketPatch } from "../events/hooks.js";
+import type { TicketPatch } from "../events/hooks.js";
 import type { HelpdeskRepository, MessageQuery, TicketQuery } from "../repositories/contract.js";
 import { randomToken, sha256 } from "../shared/crypto.js";
+import { createContactOperations, emailIdentityKey } from "./contacts.js";
 import { HelpdeskError } from "./errors.js";
+import {
+  createOperations,
+  requireAgent,
+  requireTicketAccess,
+  type ServiceDeps,
+} from "./operations.js";
 import type { HelpdeskPermission } from "./permissions.js";
 import { type HelpdeskScope, toScopeKey } from "./scope.js";
 import type {
-  Contact,
   Conversation,
   HelpdeskAccess,
   HelpdeskActor,
@@ -17,25 +22,9 @@ import type {
   PageRequest,
   Ticket,
   TicketPriority,
-  TicketStatus,
+  TicketView,
 } from "./types.js";
-
-/** Answers questions about Better Auth users and teams for the domain. */
-export interface AgentDirectory {
-  isAgent(scope: HelpdeskScope, userId: string): Promise<boolean>;
-  teamExists(scope: HelpdeskScope, teamId: string): Promise<boolean>;
-}
-
-interface ServiceDeps {
-  repository: HelpdeskRepository;
-  dispatcher: Dispatcher;
-  hooks: HelpdeskBeforeHooks;
-  directory: AgentDirectory;
-  accessTokenTtlSeconds: number;
-  /** Recognizes the auth library's own error, which a before hook may throw to reject. */
-  isAuthError: (error: unknown) => boolean;
-  logError: (message: string, error: unknown) => void;
-}
+import { canSeeTicket, visibilityGuard, withinView } from "./visibility.js";
 
 export interface CreateTicketInput {
   contactId: string;
@@ -44,6 +33,11 @@ export interface CreateTicketInput {
   priority?: TicketPriority | undefined;
   channel?: string | undefined;
   idempotencyKey?: string | undefined;
+  /**
+   * The address of a mail or a visitor. The ticket is only filed while the contact has it. An
+   * idempotency key then belongs to this address, whoever its contact is by now.
+   */
+  sender?: string | undefined;
   /** Also return a token that opens this ticket for its customer. */
   issueAccessToken?: boolean | undefined;
 }
@@ -61,33 +55,10 @@ export type HelpdeskService = ReturnType<typeof createHelpdeskService>;
  * resolved access and enforces it here, so no caller can skip authorization.
  */
 export function createHelpdeskService(deps: ServiceDeps) {
-  const { repository, dispatcher, hooks, directory } = deps;
-
-  /** Runs writes and their outbox events in one transaction, then delivers the events. */
-  async function commit<T>(
-    access: HelpdeskAccess,
-    now: Date,
-    work: (tx: HelpdeskRepository, emit: (event: NewHelpdeskEvent) => void) => Promise<T>,
-  ): Promise<T> {
-    const { result, records } = await repository.transaction(async (tx) => {
-      // Created inside: an adapter may run this callback again after a transient abort.
-      const events: NewHelpdeskEvent[] = [];
-      const result = await work(tx, (event) => events.push(event));
-      return { result, records: await dispatcher.record(tx, access, events, now) };
-    });
-    await dispatcher.afterCommit(records);
-    return result;
-  }
-
-  async function runBefore(run: () => void | Promise<void> | undefined): Promise<void> {
-    try {
-      await run();
-    } catch (error) {
-      if (error instanceof HelpdeskError || deps.isAuthError(error)) throw error;
-      deps.logError("A before hook failed", error);
-      throw new HelpdeskError("HOOK_FAILED", undefined, { cause: error });
-    }
-  }
+  const { repository, hooks, directory } = deps;
+  const operations = createOperations(deps);
+  const { commit, runBefore, visibleTicket, retryOnConflict } = operations;
+  const contacts = createContactOperations(deps, operations);
 
   /** Replays the first result of an idempotent write, including when two requests race. */
   async function idempotent<T>(
@@ -108,16 +79,13 @@ export function createHelpdeskService(deps: ServiceDeps) {
     }
   }
 
-  /** Whatever answers with a ticket, or with something read from one, needs `ticket:read`. */
   async function loadTicket(
-    { scope, actor }: HelpdeskAccess,
+    access: HelpdeskAccess,
     ticketId: string,
-    permission: HelpdeskPermission,
+    permission?: HelpdeskPermission,
   ): Promise<Ticket> {
-    if (actor.type === "agent") assertPermission(actor, permission);
-    const ticket = await repository.tickets.findById(scope, ticketId);
-    if (!ticket || !ownsTicket(actor, ticket)) throw new HelpdeskError("TICKET_NOT_FOUND");
-    return ticket;
+    requireTicketAccess(access.actor, permission);
+    return visibleTicket(access, ticketId, "TICKET_NOT_FOUND");
   }
 
   async function loadConversation(
@@ -125,15 +93,11 @@ export function createHelpdeskService(deps: ServiceDeps) {
     conversationId: string,
     permission: HelpdeskPermission,
   ): Promise<{ conversation: Conversation; ticket: Ticket }> {
-    if (access.actor.type === "agent") assertPermission(access.actor, permission);
+    requireTicketAccess(access.actor, permission);
     const conversation = await repository.conversations.findById(access.scope, conversationId);
-    const ticket =
-      conversation?.ticketId &&
-      (await repository.tickets.findById(access.scope, conversation.ticketId));
-    if (!ticket || !ownsTicket(access.actor, ticket)) {
-      throw new HelpdeskError("CONVERSATION_NOT_FOUND");
-    }
-    return { conversation, ticket };
+    const missing = "CONVERSATION_NOT_FOUND";
+    if (!conversation) throw new HelpdeskError(missing);
+    return { conversation, ticket: await visibleTicket(access, conversation.ticketId, missing) };
   }
 
   /**
@@ -152,15 +116,28 @@ export function createHelpdeskService(deps: ServiceDeps) {
     }
   }
 
+  /** Locks the contact: a token must not appear after its contact's tokens were deleted. */
   async function issueToken(
-    store: HelpdeskRepository,
+    tx: HelpdeskRepository,
+    scope: HelpdeskScope,
+    ticket: Ticket,
+    now: Date,
+  ): Promise<string> {
+    if (!(await tx.contacts.lock(scope, ticket.contactId))) {
+      throw new HelpdeskError("CONTACT_NOT_FOUND");
+    }
+    return storeToken(tx, scope, ticket, now);
+  }
+
+  async function storeToken(
+    tx: HelpdeskRepository,
     scope: HelpdeskScope,
     ticket: Ticket,
     now: Date,
   ): Promise<string> {
     const token = randomToken();
-    await store.accessTokens.deleteExpired(scope, ticket.id, now);
-    await store.accessTokens.create(scope, {
+    await tx.accessTokens.deleteExpired(scope, ticket.id, now);
+    await tx.accessTokens.create(scope, {
       tokenHash: await sha256(token),
       ticketId: ticket.id,
       contactId: ticket.contactId,
@@ -169,16 +146,60 @@ export function createHelpdeskService(deps: ServiceDeps) {
     return token;
   }
 
+  /** Answers a repeated request that filed this ticket. */
+  async function replayTicket(
+    scope: HelpdeskScope,
+    ticket: Ticket,
+    dedupeKey: string,
+    { issueAccessToken, sender }: Pick<CreateTicketInput, "issueAccessToken" | "sender">,
+  ): Promise<CreatedTicket> {
+    const conversation = await firstConversation(scope, dedupeKey);
+    if (!conversation) throw new HelpdeskError("IDEMPOTENCY_CONFLICT");
+    return {
+      ticket,
+      conversation,
+      accessToken: issueAccessToken
+        ? await repository.transaction(async (tx) => {
+            if (sender === undefined) return issueToken(tx, scope, ticket, new Date());
+            // The ticket may belong to somebody else by now, or to a new address, and the token
+            // would go to the old one. Locked, so that it stays true until we commit.
+            const identityKey = await emailIdentityKey(sender);
+            const theirs = await tx.contacts.lock(scope, ticket.contactId, { identityKey });
+            return theirs && storeToken(tx, scope, ticket, new Date());
+          })
+        : null,
+    };
+  }
+
+  /** Runs `work` with the next number, for whatever takes one as its last lock. */
+  async function withCounter<T>(scope: HelpdeskScope, work: () => Promise<T | null>): Promise<T> {
+    const result = await work();
+    if (result !== null) return result;
+    // The first ticket of a scope. Outside of the transaction, because others may be first too.
+    await repository.counters.ensure(scope);
+    const second = await work();
+    if (second === null) throw new Error("[helpdesk] The ticket counter could not be created");
+    return second;
+  }
+
   /** The single write path for ticket fields: validates, runs the hook, guards, emits. */
   async function changeTicket(
     access: HelpdeskAccess,
     ticket: Ticket,
-    requested: TicketPatch,
+    { ...requested }: TicketPatch,
     expectedVersion: number | undefined,
   ): Promise<Ticket> {
     const { scope, actor } = access;
     const version = expectedVersion ?? ticket.version;
     if (version !== ticket.version) throw new HelpdeskError("TICKET_CONFLICT");
+    if (requested.assigneeId && requested.assigneeId !== ticket.assigneeId) {
+      requested.assigneeId = await directory.userId(requested.assigneeId);
+      if (!requested.assigneeId) throw new HelpdeskError("INVALID_ASSIGNEE");
+    }
+    if (requested.teamId && requested.teamId !== ticket.teamId) {
+      requested.teamId = await directory.teamId(scope, requested.teamId);
+      if (!requested.teamId) throw new HelpdeskError("INVALID_TEAM");
+    }
 
     const patch: TicketPatch = Object.fromEntries(
       Object.entries(requested).filter(
@@ -191,15 +212,12 @@ export function createHelpdeskService(deps: ServiceDeps) {
     if (patch.assigneeId && !(await directory.isAgent(scope, patch.assigneeId))) {
       throw new HelpdeskError("INVALID_ASSIGNEE");
     }
-    if (patch.teamId && !(await directory.teamExists(scope, patch.teamId))) {
-      throw new HelpdeskError("INVALID_TEAM");
-    }
     await runBefore(() =>
       hooks.beforeTicketUpdate?.({ scope, actor, ticket, patch: Object.freeze({ ...patch }) }),
     );
 
     const now = new Date();
-    return commit(access, now, async (tx, emit) => {
+    const write = commit(access, now, async (tx, emit) => {
       const updated = await tx.tickets.update(
         scope,
         ticket.id,
@@ -210,7 +228,7 @@ export function createHelpdeskService(deps: ServiceDeps) {
         },
         { version },
       );
-      if (!updated) throw new HelpdeskError("TICKET_CONFLICT");
+      if (!updated) return conflict();
 
       const fields = changed.filter((field) => field !== "assigneeId" && field !== "teamId");
       if (fields.length > 0) {
@@ -231,42 +249,69 @@ export function createHelpdeskService(deps: ServiceDeps) {
       if (patch.status === "closed") emit({ type: "ticket.closed", data: { ticketId: ticket.id } });
       return updated;
     });
+    const { assigneeId } = patch;
+    if (!assigneeId) return write;
+    // The user may have been deleted since we asked. With a foreign key the write fails then;
+    // without one it leaves an id behind that nobody removes any more.
+    const result = await write.catch((error: unknown) => ({ error }));
+    if (!(await directory.userId(assigneeId))) {
+      await repository.transaction((tx) => tx.forgetUser(assigneeId));
+      throw new HelpdeskError("INVALID_ASSIGNEE");
+    }
+    if ("error" in result) throw result.error;
+    return result;
   }
 
   return {
+    ...contacts,
+
     async createTicket(access: HelpdeskAccess, input: CreateTicketInput): Promise<CreatedTicket> {
       const { scope, actor } = access;
+      let assigneeId: string | null = null;
       if (actor.type === "agent") {
-        assertPermission(actor, "ticket:create");
-        // A repeated request returns the ticket as it is now.
-        assertPermission(actor, "ticket:read");
+        requireTicketAccess(actor, "ticket:create");
+        const { permissions, userId } = actor;
+        if (!permissions.has("ticket:read")) {
+          // Theirs from the start, or they could not see what they have just filed.
+          if (permissions.has("ticket:read-assigned")) assigneeId = userId;
+          else requireAgent(actor, "ticket:read-unassigned");
+        }
       }
       // A token opens one ticket. It is not an identity that may create more.
       else if (actor.ticketId || actor.contactId !== input.contactId) {
         throw new HelpdeskError("HELPDESK_FORBIDDEN");
       }
-      const { contactId, subject, body, priority = "normal", idempotencyKey } = input;
-      const dedupeKey = await toDedupeKey("ticket", access, idempotencyKey);
+      const { subject, body, priority = "normal", idempotencyKey, sender } = input;
+      const keyOfActor = await toDedupeKey("ticket", access, idempotencyKey);
+      const dedupeKey =
+        sender === undefined || idempotencyKey === undefined
+          ? keyOfActor
+          : await toSenderKey(scope, sender, idempotencyKey);
 
       return idempotent(
         idempotencyKey,
         async () => {
-          const ticket = await repository.tickets.findByDedupeKey(scope, dedupeKey);
-          if (!ticket) return null;
-          const conversation = await firstConversation(scope, dedupeKey);
-          if (!conversation) throw new HelpdeskError("IDEMPOTENCY_CONFLICT");
-          return {
-            ticket,
-            conversation,
-            accessToken: input.issueAccessToken
-              ? await issueToken(repository, scope, ticket, new Date())
-              : null,
-          };
+          // 0.0.2 used the key of the contact for mail too.
+          for (const key of new Set([dedupeKey, keyOfActor])) {
+            const ticket = await repository.tickets.findByDedupeKey(scope, key);
+            if (!ticket) continue;
+            // It may have been given to somebody else since.
+            if (!canSeeTicket(actor, ticket)) throw new HelpdeskError("TICKET_NOT_FOUND");
+            return replayTicket(scope, ticket, key, input);
+          }
+          return null;
         },
         async () => {
-          if (!(await repository.contacts.findById(scope, contactId))) {
+          const contact = await repository.contacts.findById(scope, input.contactId);
+          const known =
+            // Whoever reads every ticket could always file one for a contact they name.
+            actor.type === "customer" ||
+            actor.permissions.has("ticket:read") ||
+            (await contacts.canSeeContact(access, input.contactId));
+          if (!contact || contact.mergedIntoId || contact.deletedAt || !known) {
             throw new HelpdeskError("CONTACT_NOT_FOUND");
           }
+          const contactId = contact.id;
           await runBefore(() =>
             hooks.beforeTicketCreate?.({
               scope,
@@ -275,60 +320,95 @@ export function createHelpdeskService(deps: ServiceDeps) {
             }),
           );
           const now = new Date();
-          return commit(access, now, async (tx, emit) => {
-            const ticket = await tx.tickets.create(scope, {
-              contactId,
-              subject,
-              status: "open",
-              priority,
-              assigneeId: null,
-              teamId: null,
-              version: 1,
-              createdAt: now,
-              updatedAt: now,
-              closedAt: null,
-              dedupeKey,
+          // Without it, a new address of the contact would get what the old one wrote, and the old
+          // one a token for it.
+          const guard = sender === undefined ? {} : { identityKey: await emailIdentityKey(sender) };
+          const attempt = () =>
+            commit(access, now, async (tx, emit) => {
+              // A merge or deletion of the contact waits for us, or we for it. Without this lock
+              // the ticket could stay behind on a merged contact.
+              if (!(await tx.contacts.lock(scope, contactId, guard))) {
+                throw new HelpdeskError("CONTACT_NOT_FOUND");
+              }
+              const number = await tx.counters.next(scope);
+              if (number === null) return null;
+              const ticket = await tx.tickets.create(scope, {
+                number,
+                contactId,
+                subject,
+                status: "open",
+                priority,
+                assigneeId,
+                teamId: null,
+                version: 1,
+                createdAt: now,
+                updatedAt: now,
+                closedAt: null,
+                dedupeKey,
+              });
+              const conversation = await tx.conversations.create(scope, {
+                ticketId: ticket.id,
+                contactId,
+                channel: input.channel ?? "api",
+                createdAt: now,
+              });
+              const message = await tx.messages.create(scope, {
+                ...authorOf(actor),
+                conversationId: conversation.id,
+                visibility: "public",
+                body,
+                createdAt: now,
+                // The last row a ticket needs. Finding it proves the ticket is complete.
+                dedupeKey,
+              });
+              const accessToken = input.issueAccessToken
+                ? await storeToken(tx, scope, ticket, now)
+                : null;
+              emit({ type: "ticket.created", data: { ticketId: ticket.id, contactId } });
+              emit({
+                type: "conversation.created",
+                data: { conversationId: conversation.id, ticketId: ticket.id },
+              });
+              if (assigneeId) {
+                emit({
+                  type: "ticket.assigned",
+                  data: {
+                    ticketId: ticket.id,
+                    assigneeId,
+                    teamId: null,
+                    previousAssigneeId: null,
+                    previousTeamId: null,
+                  },
+                });
+              }
+              emit(messageEvent(actor, message, ticket.id));
+              return { ticket, conversation, accessToken };
             });
-            const conversation = await tx.conversations.create(scope, {
-              ticketId: ticket.id,
-              contactId,
-              channel: input.channel ?? "api",
-              createdAt: now,
-            });
-            const message = await tx.messages.create(scope, {
-              ...authorOf(actor),
-              conversationId: conversation.id,
-              visibility: "public",
-              body,
-              createdAt: now,
-              // The last row a ticket needs. Finding it proves the ticket is complete.
-              dedupeKey,
-            });
-            const accessToken = input.issueAccessToken
-              ? await issueToken(tx, scope, ticket, now)
-              : null;
-            emit({ type: "ticket.created", data: { ticketId: ticket.id, contactId } });
-            emit({
-              type: "conversation.created",
-              data: { conversationId: conversation.id, ticketId: ticket.id },
-            });
-            emit(messageEvent(actor, message, ticket.id));
-            return { ticket, conversation, accessToken };
-          });
+          return withCounter(scope, attempt);
         },
       );
     },
 
-    getTicket: (access: HelpdeskAccess, ticketId: string) =>
-      loadTicket(access, ticketId, "ticket:read"),
+    getTicket: (access: HelpdeskAccess, ticketId: string) => loadTicket(access, ticketId),
 
-    async listTickets({ scope, actor }: HelpdeskAccess, query: TicketQuery): Promise<Page<Ticket>> {
+    async getTicketByNumber(access: HelpdeskAccess, number: number): Promise<Ticket> {
+      requireTicketAccess(access.actor);
+      const ticket = await repository.tickets.findByNumber(access.scope, number);
+      if (!ticket || !canSeeTicket(access.actor, ticket)) {
+        throw new HelpdeskError("TICKET_NOT_FOUND");
+      }
+      return ticket;
+    },
+
+    async listTickets(
+      { scope, actor }: HelpdeskAccess,
+      { view, ...filters }: Omit<TicketQuery, "within"> & { view?: TicketView | undefined },
+    ): Promise<Page<Ticket>> {
       if (actor.type === "agent") {
-        assertPermission(actor, "ticket:read");
-        return repository.tickets.list(scope, query);
+        return repository.tickets.list(scope, { ...filters, ...withinView(actor, view) });
       }
       if (actor.ticketId) throw new HelpdeskError("HELPDESK_FORBIDDEN");
-      return repository.tickets.list(scope, { ...query, contactId: actor.contactId });
+      return repository.tickets.list(scope, { ...filters, contactId: actor.contactId });
     },
 
     async updateTicket(
@@ -339,7 +419,7 @@ export function createHelpdeskService(deps: ServiceDeps) {
       },
     ): Promise<Ticket> {
       requireAgent(access.actor, "ticket:update");
-      const ticket = await loadTicket(access, input.ticketId, "ticket:read");
+      const ticket = await loadTicket(access, input.ticketId);
       const { subject, status, priority } = input;
       return changeTicket(access, ticket, { subject, status, priority }, input.expectedVersion);
     },
@@ -354,7 +434,7 @@ export function createHelpdeskService(deps: ServiceDeps) {
       },
     ): Promise<Ticket> {
       requireAgent(access.actor, "ticket:assign");
-      const ticket = await loadTicket(access, input.ticketId, "ticket:read");
+      const ticket = await loadTicket(access, input.ticketId);
       const { assigneeId, teamId } = input;
       return changeTicket(access, ticket, { assigneeId, teamId }, input.expectedVersion);
     },
@@ -364,20 +444,27 @@ export function createHelpdeskService(deps: ServiceDeps) {
       input: { ticketId: string; channel: string },
     ): Promise<Conversation> {
       requireAgent(access.actor, "conversation:create");
-      const ticket = await loadTicket(access, input.ticketId, "ticket:read");
-      const now = new Date();
-      return commit(access, now, async (tx, emit) => {
-        const conversation = await tx.conversations.create(access.scope, {
-          ticketId: ticket.id,
-          contactId: ticket.contactId,
-          channel: input.channel,
-          createdAt: now,
+      const ticket = await loadTicket(access, input.ticketId);
+      return retryOnConflict(access, ticket, "TICKET_NOT_FOUND", (current) => {
+        const now = new Date();
+        return commit(access, now, async (tx, emit) => {
+          const { scope, actor } = access;
+          const guard = visibilityGuard(actor, current);
+          const { id: ticketId, contactId } =
+            (await tx.tickets.update(scope, ticket.id, {}, guard)) ?? conflict();
+          const { channel } = input;
+          const conversation = await tx.conversations.create(scope, {
+            ticketId,
+            contactId,
+            channel,
+            createdAt: now,
+          });
+          emit({
+            type: "conversation.created",
+            data: { conversationId: conversation.id, ticketId },
+          });
+          return conversation;
         });
-        emit({
-          type: "conversation.created",
-          data: { conversationId: conversation.id, ticketId: ticket.id },
-        });
-        return conversation;
       });
     },
 
@@ -408,14 +495,26 @@ export function createHelpdeskService(deps: ServiceDeps) {
         input.conversationId,
         visibility === "internal" ? "message:create-internal" : "message:create",
       );
-      if (actor.type === "agent") assertPermission(actor, "ticket:read");
-      const dedupeKey = await toDedupeKey(`message:${conversation.id}`, access, idempotencyKey);
+      const dedupeKey = await toDedupeKey(
+        `message:${conversation.id}`,
+        // A customer's key stays the same when their ticket moves to another contact, and is
+        // the one that 0.0.2 used.
+        actor.type === "customer"
+          ? { scope, actor: { type: "customer", contactId: conversation.contactId } }
+          : access,
+        idempotencyKey,
+      );
 
       return idempotent(
         idempotencyKey,
         async () => {
           const message = await repository.messages.findByDedupeKey(scope, dedupeKey);
-          return message && { message, ticket };
+          if (!message) return null;
+          // Read again: this also runs after a failure, and the ticket may have moved since.
+          return {
+            message,
+            ticket: await visibleTicket(access, ticket.id, "CONVERSATION_NOT_FOUND"),
+          };
         },
         async () => {
           // Internal notes may still be added to a closed ticket.
@@ -429,18 +528,21 @@ export function createHelpdeskService(deps: ServiceDeps) {
               input: Object.freeze({ conversationId: conversation.id, body, visibility }),
             }),
           );
-          const attempt = async (status: TicketStatus) => {
+          return retryOnConflict(access, ticket, "CONVERSATION_NOT_FOUND", async (current) => {
+            const { status } = current;
+            if (isPublic && status === "closed") throw new HelpdeskError("TICKET_CLOSED");
             const now = new Date();
             const reopens = actor.type === "customer" && status !== "open";
             return commit(access, now, async (tx, emit) => {
-              // The ticket first: nothing is written if its status is no longer what we read.
+              // The ticket first: nothing is written if it is no longer what we read, or if the
+              // actor would not see it any more.
               const updated = await tx.tickets.update(
                 scope,
                 ticket.id,
                 { updatedAt: now, ...(reopens && { status: "open" }) },
-                isPublic ? { status } : undefined,
+                { ...visibilityGuard(actor, current), ...(isPublic && { status }) },
               );
-              if (!updated) throw new HelpdeskError("TICKET_CONFLICT");
+              if (!updated) return conflict();
               const message = await tx.messages.create(scope, {
                 ...authorOf(actor),
                 conversationId: conversation.id,
@@ -458,20 +560,7 @@ export function createHelpdeskService(deps: ServiceDeps) {
               }
               return { message, ticket: updated };
             });
-          };
-
-          let { status } = ticket;
-          for (let tries = 1; ; tries++) {
-            try {
-              return await attempt(status);
-            } catch (error) {
-              const changed = error instanceof HelpdeskError && error.code === "TICKET_CONFLICT";
-              if (!changed || tries === 5) throw error;
-              const latest = await repository.tickets.findById(scope, ticket.id);
-              if (!latest || latest.status === "closed") throw new HelpdeskError("TICKET_CLOSED");
-              status = latest.status;
-            }
-          }
+          });
         },
       );
     },
@@ -496,35 +585,6 @@ export function createHelpdeskService(deps: ServiceDeps) {
       });
     },
 
-    async createContact(
-      { scope, actor }: HelpdeskAccess,
-      input: { email: string; name?: string | undefined },
-    ): Promise<{ contact: Contact; created: boolean }> {
-      requireAgent(actor, "contact:create");
-      // The answer may be an existing contact.
-      requireAgent(actor, "contact:read");
-      return repository.contacts.findOrCreate(scope, await emailContact(input));
-    },
-
-    async getContact({ scope, actor }: HelpdeskAccess, contactId: string): Promise<Contact> {
-      requireAgent(actor, "contact:read");
-      const contact = await repository.contacts.findById(scope, contactId);
-      if (!contact) throw new HelpdeskError("CONTACT_NOT_FOUND");
-      return contact;
-    },
-
-    async listContacts(
-      { scope, actor }: HelpdeskAccess,
-      query: PageRequest & { email?: string | undefined },
-    ): Promise<Page<Contact>> {
-      requireAgent(actor, "contact:read");
-      const { email, ...page } = query;
-      return repository.contacts.list(scope, {
-        ...page,
-        ...(email !== undefined && { email: normalizeEmail(email) }),
-      });
-    },
-
     async listDeadEvents({ scope, actor }: HelpdeskAccess, page: PageRequest) {
       requireAgent(actor, "helpdesk:admin");
       return repository.outbox.listDead(scope, page);
@@ -539,10 +599,53 @@ export function createHelpdeskService(deps: ServiceDeps) {
 
     // Trusted operations: reachable only from server code, which passes a resolved scope.
 
+    /**
+     * The ticket of a mail that arrives again, or null. To be asked before the sender's contact
+     * is looked up: it may have been merged, and a repeat must not create another one.
+     */
+    async findDelivered(
+      scope: HelpdeskScope,
+      input: Omit<CreateTicketInput, "contactId">,
+    ): Promise<CreatedTicket | null> {
+      const { sender, idempotencyKey } = input;
+      if (sender === undefined || idempotencyKey === undefined) return null;
+      const key = await toSenderKey(scope, sender, idempotencyKey);
+      const ticket = await repository.tickets.findByDedupeKey(scope, key);
+      return ticket && replayTicket(scope, ticket, key, input);
+    },
+
     async issueAccessToken(scope: HelpdeskScope, ticketId: string): Promise<string> {
-      const ticket = await repository.tickets.findById(scope, ticketId);
-      if (!ticket) throw new HelpdeskError("TICKET_NOT_FOUND");
-      return issueToken(repository, scope, ticket, new Date());
+      return repository.transaction(async (tx) => {
+        const ticket = await tx.tickets.findById(scope, ticketId);
+        if (!ticket) throw new HelpdeskError("TICKET_NOT_FOUND");
+        return issueToken(tx, scope, ticket, new Date());
+      });
+    },
+
+    /**
+     * Numbers tickets that have none, oldest first. Each in its own transaction, so that new
+     * tickets do not wait for long. Several callers at once share the work.
+     */
+    async numberTickets(limit: number): Promise<{ numbered: number; done: boolean }> {
+      const found = await repository.tickets.listUnnumbered(limit);
+      let numbered = 0;
+      for (const { scope, id } of found) {
+        try {
+          await withCounter(scope, () =>
+            repository.transaction(async (tx) => {
+              const number = await tx.counters.next(scope);
+              if (number === null) return null;
+              // Somebody else was faster, or it was deleted. Gives the number back.
+              if (!(await tx.tickets.assignNumber(scope, id, number))) return conflict();
+              return true;
+            }),
+          );
+          numbered++;
+        } catch (error) {
+          if (!(error instanceof HelpdeskError && error.code === "TICKET_CONFLICT")) throw error;
+        }
+      }
+      return { numbered, done: found.length < limit };
     },
 
     revokeAccessTokens: (scope: HelpdeskScope, ticketId: string) =>
@@ -558,22 +661,9 @@ export function createHelpdeskService(deps: ServiceDeps) {
   };
 }
 
-function assertPermission(
-  actor: Extract<HelpdeskActor, { type: "agent" }>,
-  permission: HelpdeskPermission,
-): void {
-  if (!actor.permissions.has(permission)) throw new HelpdeskError("HELPDESK_FORBIDDEN");
+function conflict(): never {
+  throw new HelpdeskError("TICKET_CONFLICT");
 }
-
-function requireAgent(actor: HelpdeskActor, permission: HelpdeskPermission): void {
-  if (actor.type !== "agent") throw new HelpdeskError("HELPDESK_FORBIDDEN");
-  assertPermission(actor, permission);
-}
-
-/** Agents see every ticket in their scope; customers only their own. */
-const ownsTicket = (actor: HelpdeskActor, ticket: Ticket): boolean =>
-  actor.type === "agent" ||
-  (actor.contactId === ticket.contactId && (!actor.ticketId || actor.ticketId === ticket.id));
 
 const authorOf = (actor: HelpdeskActor) =>
   actor.type === "agent"
@@ -594,6 +684,9 @@ const messageEvent = (
   },
 });
 
+const toSenderKey = (scope: HelpdeskScope, email: string, key: string) =>
+  sha256(JSON.stringify([toScopeKey(scope), "ticket", "sender", email, key]));
+
 /** Bound to the actor, so one caller's key can never surface another caller's record. */
 async function toDedupeKey(
   operation: string,
@@ -603,20 +696,4 @@ async function toDedupeKey(
   if (key === undefined) return crypto.randomUUID();
   const actorId = actor.type === "agent" ? actor.userId : actor.contactId;
   return sha256(JSON.stringify([toScopeKey(scope), operation, actor.type, actorId, key]));
-}
-
-export const normalizeEmail = (email: string): string => email.trim().toLowerCase();
-
-/** A contact known only by an address somebody typed. Never linked to a user. */
-export async function emailContact(input: { email: string; name?: string | undefined }) {
-  const email = normalizeEmail(input.email);
-  return {
-    // Hashed, because an address can be longer than an indexed MySQL column.
-    identityKey: `email:${await sha256(email)}`,
-    email,
-    emailVerified: false,
-    name: input.name ?? null,
-    userId: null,
-    createdAt: new Date(),
-  };
 }

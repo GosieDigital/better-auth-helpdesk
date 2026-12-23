@@ -21,7 +21,7 @@ Do it in this order. The environment is what npm trusts, so it has to be protect
 2. **GitHub, _Environments_:** create `npm`. Add required reviewers, limit it to the branch `main`, and do not allow
    administrators to bypass the rules. With two or more maintainers, also prevent self-review.
 3. **GitHub, _Rules_:** protect `main`: pull requests only, no force pushes, and the CI jobs `check`, `compatibility`,
-   `package`, `postgres`, `mysql`, `orm` and `conventions` required.
+   `package`, `postgres`, `mysql`, `orm`, `upgrade` and `conventions` required.
 4. **GitHub, _Actions → General_:** allow GitHub Actions to create and approve pull requests. `release.yml` needs it.
 5. **npm, trusted publisher:** shortly before the second release, because the entry expires if nothing is published
    through it within two days. In the package settings, or with npm 11.15 or newer:
@@ -61,6 +61,10 @@ Running the workflow again does not help, because npm already has the version.
 | patch     | 0.0.2      | Fixes                                                   |
 | minor     | 0.1.0      | New features. **Before 1.0 also breaking changes**      |
 | major     | 1.0.0      | Before 1.0: only the decision to declare the API stable |
+
+**Exception: 0.0.3.** It adds features, changes the database schema and breaks some custom roles and repositories, so by
+this table it would be 0.1.0. It is released as a patch on purpose: 0.1.0 is reserved for the next product milestone. Its
+changesets say `patch`, and its changelog starts with the migration. The table applies again to every later version.
 
 Changesets does not treat versions below 1.0 differently, so choosing "major" for a breaking change really releases
 1.0.0.

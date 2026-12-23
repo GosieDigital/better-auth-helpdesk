@@ -14,11 +14,19 @@ export interface HelpdeskEventData {
   };
   "ticket.closed": { ticketId: string };
   "conversation.created": { conversationId: string; ticketId: string };
+  "contact.updated": { contactId: string; changed: ("email" | "name")[] };
+  /** The tickets of the source belong to the target now. */
+  "contact.merged": { sourceId: string; targetId: string };
+  "contact.deleted": { contactId: string; mode: ContactDeletionMode };
+  /** Somebody read a page of an export. */
+  "contact.exported": { contactId: string };
   /** An agent wrote a message. Check `visibility` before notifying a customer. */
   "message.sent": MessageEventData;
   /** A customer wrote a message. */
   "message.received": MessageEventData;
 }
+
+export type ContactDeletionMode = "anonymize" | "erase";
 
 export interface MessageEventData {
   messageId: string;

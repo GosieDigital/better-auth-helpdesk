@@ -17,6 +17,9 @@ export type {
   TicketPatch,
 } from "./events/hooks.js";
 export { helpdesk } from "./plugin/index.js";
-export type { HelpdeskOptions } from "./plugin/options.js";
+export type {
+  HelpdeskOptions,
+  HelpdeskRoleResolver,
+} from "./plugin/options.js";
 export type * from "./providers/contracts.js";
 export type * from "./repositories/contract.js";

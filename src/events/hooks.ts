@@ -1,7 +1,13 @@
 import type { HelpdeskScope } from "../core/scope.js";
-import type { HelpdeskActor, MessageVisibility, Ticket, TicketPriority } from "../core/types.js";
+import type {
+  Contact,
+  HelpdeskActor,
+  MessageVisibility,
+  Ticket,
+  TicketPriority,
+} from "../core/types.js";
 import type { HelpdeskRepository } from "../repositories/contract.js";
-import type { HelpdeskEvent, HelpdeskEventType } from "./events.js";
+import type { ContactDeletionMode, HelpdeskEvent, HelpdeskEventType } from "./events.js";
 
 type Awaitable<T> = T | Promise<T>;
 
@@ -36,6 +42,20 @@ export interface HelpdeskBeforeHooks {
       input: { conversationId: string; body: string; visibility: MessageVisibility };
     },
   ) => Awaitable<void>;
+  beforeContactMerge?: (
+    context: BeforeContext & { source: Contact; target: Contact },
+  ) => Awaitable<void>;
+  /**
+   * The place to refuse a deletion, for example because of a legal hold. Those that were merged
+   * into the contact are deleted with it.
+   */
+  beforeContactDelete?: (
+    context: BeforeContext & {
+      contact: Contact;
+      mergedContacts: readonly Contact[];
+      mode: ContactDeletionMode;
+    },
+  ) => Awaitable<void>;
 }
 
 /**
@@ -55,6 +75,10 @@ export interface HelpdeskAfterHooks {
   afterConversationCreated?: HelpdeskAfterHook<"conversation.created">;
   afterMessageSend?: HelpdeskAfterHook<"message.sent">;
   afterMessageReceived?: HelpdeskAfterHook<"message.received">;
+  afterContactUpdate?: HelpdeskAfterHook<"contact.updated">;
+  afterContactMerge?: HelpdeskAfterHook<"contact.merged">;
+  afterContactDelete?: HelpdeskAfterHook<"contact.deleted">;
+  afterContactExport?: HelpdeskAfterHook<"contact.exported">;
 }
 
 export interface HelpdeskHooks extends HelpdeskBeforeHooks, HelpdeskAfterHooks {}
@@ -67,4 +91,8 @@ export const AFTER_HOOKS = {
   "conversation.created": "afterConversationCreated",
   "message.sent": "afterMessageSend",
   "message.received": "afterMessageReceived",
+  "contact.updated": "afterContactUpdate",
+  "contact.merged": "afterContactMerge",
+  "contact.deleted": "afterContactDelete",
+  "contact.exported": "afterContactExport",
 } as const satisfies Record<HelpdeskEventType, keyof HelpdeskAfterHooks>;

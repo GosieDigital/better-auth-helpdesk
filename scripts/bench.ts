@@ -25,6 +25,17 @@ async function seed(on: typeof auth) {
 }
 const plain = await seed(auth);
 const withHooks = await seed(hooked);
+const restricted = await createAuth({
+  agents: {
+    resolveRoles: ({ user }) => (user.email === "narrow@example.com" ? "restricted" : "admin"),
+  },
+});
+const mine = await seed(restricted);
+const { id: assigneeId, headers: narrow } = await signUp(restricted, "narrow@example.com");
+await restricted.api.assignHelpdeskTicket({
+  body: { ticketId: mine.ticketId, assigneeId },
+  headers: mine.headers,
+});
 const { adapter } = await auth.$context;
 const repository = await repositoryOf(auth);
 const scope = { type: "instance", id: "default" } as const;
@@ -58,6 +69,11 @@ const cases: [string, () => unknown][] = [
         headers: plain.headers,
       }),
   ],
+  ["list one ticket: full agent", () => auth.api.listHelpdeskTickets({ headers: plain.headers })],
+  [
+    "list one ticket: restricted agent",
+    () => restricted.api.listHelpdeskTickets({ headers: narrow }),
+  ],
   [
     "update ticket: no hooks",
     () =>
@@ -72,6 +88,14 @@ const cases: [string, () => unknown][] = [
       hooked.api.updateHelpdeskTicket({
         body: { ticketId: withHooks.ticketId, subject: `s${n++}` },
         headers: withHooks.headers,
+      }),
+  ],
+  // Last, because the table grows.
+  [
+    "file ticket: with contact lock and number",
+    () =>
+      auth.api.ingestHelpdeskTicket({
+        body: { email: "c@example.com", subject: "S", body: "B" },
       }),
   ],
 ];
@@ -95,6 +119,6 @@ for (const [name, run] of cases) {
   samples.sort((a, b) => a - b);
   const at = (q: number) => (samples[Math.floor(samples.length * q)] ?? 0).toFixed(3);
   console.log(
-    `${name.padEnd(38)} median ${at(0.5).padStart(9)} us   p90 ${at(0.9).padStart(9)} us`,
+    `${name.padEnd(42)} median ${at(0.5).padStart(9)} us   p90 ${at(0.9).padStart(9)} us`,
   );
 }

@@ -1,6 +1,6 @@
 # Provider contracts
 
-| Contract                                                                                              | Status in 0.0.1                                                                                                      |
+| Contract                                                                                              | Status                                                                                                               |
 | ----------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
 | `HelpdeskRepository`                                                                                  | Used. Default on the Better Auth adapter; replace it with the `repository` option.                                   |
 | `HelpdeskRealtimeProvider`                                                                            | Used, optional: `providers.realtime`.                                                                                |
@@ -18,7 +18,24 @@ Better Auth.
 
 Copy [`tests/repository-contract.ts`](../tests/repository-contract.ts) into your project and run it against
 your implementation. It covers the parts that are easy to get wrong: scope isolation, races, equal
-timestamps while paging, rollback, and outbox leases.
+timestamps while paging, rollback, outbox leases, guards, locks and what merging and erasing leave behind.
+
+### What changed in 0.0.3
+
+The plugin checks at startup that every new method exists and refuses to start otherwise. It cannot check behaviour; the
+contract tests do.
+
+- **New:** `tickets.findByNumber`, `.reassignContact`, `.listUnnumbered`, `.assignNumber`; `counters.ensure`, `.next`;
+  `contacts.lock`, `.markMerged`, `.anonymize`, `.erase`; `accessTokens.deleteByContact`; `forgetUser`.
+- **Changed:** `contacts.update` takes a `{ version }` guard and can return `null`. `contacts.findOrCreate` returns the
+  new fields of `Contact`. `contacts.list` leaves out merged and anonymized contacts unless asked for `mergedIntoId`.
+- **Must not be ignored:** `within` in `tickets.list` and `contactId`, `assigneeId` and `teamId` in the guard of
+  `tickets.update`. They are what keeps restricted agents out. An implementation that skips them shows every ticket.
+- **`guard` in `contacts.lock` too.** The database has to compare it with the current row, after waiting for other
+  transactions. A merge, a visitor's ticket and its token rely on it. Reading the contact first and comparing in code is
+  not enough: MySQL then returns the row from before the wait.
+- `tickets.create` gets `number`, unique within the scope.
+- `purge` also deletes the counter.
 
 ## Realtime
 

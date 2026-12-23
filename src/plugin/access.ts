@@ -1,8 +1,8 @@
 import type { GenericEndpointContext } from "better-auth";
 import { getAuthoritativeSessionFromCtx } from "better-auth/api";
+import { emailContact, normalizeEmail } from "../core/contacts.js";
 import { HelpdeskError } from "../core/errors.js";
 import type { HelpdeskScope } from "../core/scope.js";
-import { emailContact, normalizeEmail } from "../core/service.js";
 import type { Contact, HelpdeskAccess } from "../core/types.js";
 import { type HelpdeskRuntime, type HelpdeskUser, SINGLE_TENANT_SCOPE } from "./runtime.js";
 
@@ -17,10 +17,12 @@ export const TOKEN_HEADER = "x-helpdesk-token";
 /** Access for the signed-in user as an agent. Requires a session middleware to have run. */
 export async function agentAccess(
   runtime: HelpdeskRuntime,
-  session: { user: Record<string, unknown>; session: Record<string, unknown> },
+  session: { user: { id: string }; session: Record<string, unknown> },
   requestedOrganizationId: string | undefined,
+  { needsTeams = false }: { needsTeams?: boolean | undefined } = {},
 ): Promise<HelpdeskAccess> {
-  const user = session.user as HelpdeskUser;
+  const user = await runtime.findUser(session.user.id);
+  if (!user) throw new HelpdeskError("HELPDESK_UNAUTHORIZED");
   let scope = SINGLE_TENANT_SCOPE;
   let role: string | null = null;
   if (runtime.organizationMode) {
@@ -33,7 +35,13 @@ export async function agentAccess(
   }
   const permissions = await runtime.permissionsOf(user, scope, role);
   if (permissions.size === 0) throw new HelpdeskError("HELPDESK_FORBIDDEN");
-  return { scope, actor: { type: "agent", userId: user.id, permissions } };
+  // Read for each request, so that leaving a team works at once. With `ticket:read` it changes
+  // nothing, except for a caller that asks for their teams.
+  const teamIds =
+    needsTeams || (permissions.has("ticket:read-team") && !permissions.has("ticket:read"))
+      ? await runtime.teamIdsOf(scope, user.id)
+      : new Set<string>();
+  return { scope, actor: { type: "agent", userId: user.id, permissions, teamIds } };
 }
 
 /** Access to a customer's existing tickets, by access token or by session. */
@@ -58,7 +66,10 @@ export async function customerAccess(
   }
   // Not the cookie cache: a revoked session must stop working at once.
   const session = await getAuthoritativeSessionFromCtx(ctx);
-  if (!session) throw new HelpdeskError("HELPDESK_UNAUTHORIZED");
+  // In a secondary storage, a session can outlive its user.
+  if (!session || !(await runtime.findUser(session.user.id))) {
+    throw new HelpdeskError("HELPDESK_UNAUTHORIZED");
+  }
   const scope = await requestedScope(runtime, requestedOrganizationId);
   const contact =
     scope &&
@@ -77,10 +88,17 @@ export async function submitterAccess(
     email?: string | undefined;
     name?: string | undefined;
   },
-): Promise<{ access: HelpdeskAccess; contact: Contact; anonymous: boolean }> {
+): Promise<{
+  scope: HelpdeskScope;
+  /** Separate, so that it can be repeated without asking `canSubmit` again. */
+  findContact: () => Promise<Contact>;
+  /** The typed address of a visitor, which nobody has checked. */
+  sender: string | undefined;
+}> {
   const { allowAnonymous = false, canSubmit } = runtime.options.customers ?? {};
   const session = await getAuthoritativeSessionFromCtx(ctx);
-  const user = (session?.user ?? null) as HelpdeskUser | null;
+  const user = session && (await runtime.findUser(session.user.id));
+  if (session && !user) throw new HelpdeskError("HELPDESK_UNAUTHORIZED");
   // A session wins over a typed address: the contact must be who Better Auth says it is.
   const email = user ? user.email : input.email;
   if (!user && !allowAnonymous) throw new HelpdeskError("HELPDESK_UNAUTHORIZED");
@@ -92,18 +110,18 @@ export async function submitterAccess(
     : !runtime.organizationMode;
   if (!allowed) throw new HelpdeskError("SUBMISSION_NOT_ALLOWED");
 
-  const contact = user
-    ? await userContact(runtime, scope, user)
-    : (
-        await runtime.repository.contacts.findOrCreate(
-          scope,
-          await emailContact({ email, name: input.name }),
-        )
-      ).contact;
   return {
-    access: { scope, actor: { type: "customer", contactId: contact.id } },
-    contact,
-    anonymous: user === null,
+    scope,
+    findContact: async () =>
+      user
+        ? userContact(runtime, scope, user)
+        : (
+            await runtime.repository.contacts.findOrCreate(
+              scope,
+              await emailContact({ email, name: input.name }),
+            )
+          ).contact,
+    sender: user ? undefined : normalizeEmail(email),
   };
 }
 
@@ -119,9 +137,10 @@ async function userContact(
     // Better Auth allows line breaks here; a contact's name must be safe in a mail header.
     name: user.name?.replace(/\p{Cc}+/gu, " ").trim() || null,
   };
+  const identityKey = userIdentityKey(user.id);
   const { contact } = await repository.contacts.findOrCreate(scope, {
     ...current,
-    identityKey: userIdentityKey(user.id),
+    identityKey,
     userId: user.id,
     createdAt: new Date(),
   });
@@ -132,7 +151,13 @@ async function userContact(
   ) {
     return contact;
   }
-  return (await repository.contacts.update(scope, contact.id, current)) ?? contact;
+  const { version } = contact;
+  return (
+    (await repository.contacts.update(scope, contact.id, current, { version })) ??
+    // Another request was faster. It read the same account.
+    (await repository.contacts.findByIdentityKey(scope, identityKey)) ??
+    contact
+  );
 }
 
 /** The scope a caller names without proving membership. Grants nothing by itself. */

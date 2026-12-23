@@ -49,6 +49,7 @@
     "test:postgres": "bun test ./tests/postgres.integration.ts",
     "test:mysql": "bun test ./tests/mysql.integration.ts",
     "test:orm": "bash scripts/orm.sh",
+    "test:upgrade": "bash scripts/upgrade.sh",
     "test:package": "bash scripts/package-smoke.sh",
     "test:compat": "bash scripts/compat.sh",
     "size": "bun scripts/size.ts",

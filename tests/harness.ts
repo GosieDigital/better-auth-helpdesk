@@ -9,7 +9,11 @@ export const BASE_URL = "http://localhost:3000";
 
 export type TestDatabase = NonNullable<BetterAuthOptions["database"]>;
 
-/** A real Better Auth instance on a migrated database (in-memory SQLite by default). */
+/**
+ * A real Better Auth instance on a migrated database (in-memory SQLite by default). In
+ * single-tenant mode the helpdesk is its only plugin, so every such test proves that it needs
+ * neither `organization()` nor `admin()`.
+ */
 export async function createAuth(
   options: HelpdeskOptions = {},
   overrides: Partial<Omit<BetterAuthOptions, "plugins">> = {},
@@ -23,12 +27,28 @@ export async function createAuth(
     logger: { disabled: true },
     rateLimit: { enabled: false },
     ...overrides,
-    plugins: [organization({ teams: { enabled: true } }), helpdesk(options)],
+    // The type always has the organization endpoints, for the tests that do use them.
+    plugins: [
+      ...(options.tenancy === "organization" ? [organizations()] : []),
+      helpdesk(options),
+    ] as unknown as [ReturnType<typeof organizations>, ReturnType<typeof helpdesk>],
   });
   // Surfaces a configuration the plugin refuses.
   await auth.$context;
   await (await getMigrations(auth.options)).runMigrations();
   return auth;
+}
+
+const organizations = () => organization({ teams: { enabled: true } });
+
+/**
+ * The same id as some databases see it: MySQL ignores case, and `07` is the number 7. Null where
+ * the database compares exactly.
+ */
+export function respell(id: string, database: string, generateId?: string): string | null {
+  if (generateId === "serial") return `0${id}`;
+  if (generateId !== "uuid" && !database.includes("MySQL")) return null;
+  return id === id.toUpperCase() ? id.toLowerCase() : id.toUpperCase();
 }
 
 export type TestAuth = Awaited<ReturnType<typeof createAuth>>;

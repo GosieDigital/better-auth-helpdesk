@@ -11,7 +11,7 @@ the UI, or none.
 - **Customers need no account.** A visitor gets a token that opens their ticket and nothing else.
 - **Single or multi-tenant.** One helpdesk for your app, or one per Better Auth organization.
 - **Hooks that do not lose events.** After hooks run from an outbox, with retries.
-- **Small.** About 11.1 KiB gzipped on the server, 0.3 KiB on the client; `zod` is the only dependency.
+- **Small.** About 15.9 KiB gzipped on the server, 0.3 KiB on the client; `zod` is the only dependency.
 
 ## Install
 
@@ -28,20 +28,24 @@ Needs Better Auth 1.7.21 or later in the 1.7 line. 1.8.0-beta.13 works too, as a
 // auth.ts
 import { helpdesk } from "@gosiedigital/better-auth-helpdesk";
 import { betterAuth } from "better-auth";
-import { admin } from "better-auth/plugins/admin";
 
 export const auth = betterAuth({
   database, // what you already have
   plugins: [
-    admin(),
     helpdesk({
-      // Users with the Better Auth role "support" become agents.
-      agents: { roleMapping: { admin: "admin", support: "agent" } },
+      agents: {
+        // Your own answer to "who works in support?". Asked on every request.
+        resolveRoles: async ({ user }) => ((await isSupportStaff(user.id)) ? "agent" : null),
+      },
       customers: { allowAnonymous: true },
     }),
   ],
 });
 ```
+
+**No other plugin is needed.** Better Auth's `admin()` plugin is optional: if you already use it, map its roles instead,
+with `agents: { roleMapping: { admin: "admin", support: "agent" } }`. For a fixed list, use `agents: { userIds: [...] }`.
+[More about roles](docs/PERMISSIONS.md)
 
 Create the tables the way you do for any Better Auth plugin:
 
@@ -102,6 +106,9 @@ if (ticket) {
 }
 ```
 
+**Someone calls about ticket 1042:** `authClient.helpdesk.ticket.getByNumber({ query: { number: 1042 } })`. Every ticket
+has a number, counted per helpdesk, and customers see it too.
+
 **Your server reacts:** hooks go into the plugin options.
 
 ```ts
@@ -137,18 +144,35 @@ plugins: [
 Calls use the active organization, or the `organizationId` you pass. By default ordinary members have no access and
 organizations accept no customer tickets, because only you know which of them should.
 
+## Agents who see only a part
+
+The role `restricted` works on tickets that are assigned to the agent or one of their Better Auth teams. Everything else
+does not exist for them.
+
+```ts
+agents: { roleMapping: { owner: "admin", admin: "agent", member: "restricted" } }
+```
+
+Lists show one view at a time: `ticket.list({ query: { view: "team" } })`, or `assigned`, `unassigned`, `all`.
+[Details](docs/PERMISSIONS.md#restricted-agents)
+
+## Privacy requests
+
+Admins can correct, merge, export and delete contacts. Deleting has no default: `anonymize` keeps the tickets without the
+person, `erase` removes them too. [What each one covers, and what it does not](docs/SECURITY.md#deleting-personal-data)
+
 ## API
 
 Every operation exists as `auth.api.<name>()` on the server and `authClient.helpdesk.<path>()` on the client.
 
-| Agents          | Server                                                                                                             | Client                                                 |
-| --------------- | ------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------ |
-| Own permissions | `getHelpdeskAgent`                                                                                                 | `agent.me`                                             |
-| Tickets         | `createHelpdeskTicket`, `getHelpdeskTicket`, `listHelpdeskTickets`, `updateHelpdeskTicket`, `assignHelpdeskTicket` | `ticket.create`, `.get`, `.list`, `.update`, `.assign` |
-| Conversations   | `createHelpdeskConversation`, `listHelpdeskConversations`                                                          | `conversation.create`, `.list`                         |
-| Messages        | `sendHelpdeskMessage`, `listHelpdeskMessages`                                                                      | `message.send`, `.list`                                |
-| Contacts        | `createHelpdeskContact`, `getHelpdeskContact`, `listHelpdeskContacts`                                              | `contact.create`, `.get`, `.list`                      |
-| Failed events   | `listHelpdeskDeadEvents`, `retryHelpdeskEvent`                                                                     | `event.listDead`, `.retry`                             |
+| Agents          | Server                                                                                                                                                                    | Client                                                                       |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| Own permissions | `getHelpdeskAgent`                                                                                                                                                        | `agent.me`                                                                   |
+| Tickets         | `createHelpdeskTicket`, `getHelpdeskTicket`, `getHelpdeskTicketByNumber`, `listHelpdeskTickets`, `updateHelpdeskTicket`, `assignHelpdeskTicket`                           | `ticket.create`, `.get`, `.getByNumber`, `.list`, `.update`, `.assign`       |
+| Conversations   | `createHelpdeskConversation`, `listHelpdeskConversations`                                                                                                                 | `conversation.create`, `.list`                                               |
+| Messages        | `sendHelpdeskMessage`, `listHelpdeskMessages`                                                                                                                             | `message.send`, `.list`                                                      |
+| Contacts        | `createHelpdeskContact`, `getHelpdeskContact`, `listHelpdeskContacts`, `updateHelpdeskContact`, `mergeHelpdeskContacts`, `deleteHelpdeskContact`, `exportHelpdeskContact` | `contact.create`, `.get`, `.list`, `.update`, `.merge`, `.delete`, `.export` |
+| Failed events   | `listHelpdeskDeadEvents`, `retryHelpdeskEvent`                                                                                                                            | `event.listDead`, `.retry`                                                   |
 
 | Customers     | Server                                                                                     | Client                                    |
 | ------------- | ------------------------------------------------------------------------------------------ | ----------------------------------------- |
@@ -156,19 +180,20 @@ Every operation exists as `auth.api.<name>()` on the server and `authClient.help
 | Conversations | `listHelpdeskCustomerConversations`                                                        | `customer.conversation.list`              |
 | Messages      | `sendHelpdeskCustomerMessage`, `listHelpdeskCustomerMessages`                              | `customer.message.send`, `.list`          |
 
-| Server only                                              |                                               |
-| -------------------------------------------------------- | --------------------------------------------- |
-| `ingestHelpdeskTicket`, `ingestHelpdeskMessage`          | File what arrived elsewhere, such as an email |
-| `issueHelpdeskAccessToken`, `revokeHelpdeskAccessTokens` | Tokens for links in your notifications        |
-| `sweepHelpdeskOutbox`                                    | Deliver due events                            |
-| `purgeHelpdeskOrganization`                              | Delete a deleted organization's helpdesk      |
+| Server only                                              |                                                        |
+| -------------------------------------------------------- | ------------------------------------------------------ |
+| `ingestHelpdeskTicket`, `ingestHelpdeskMessage`          | File what arrived elsewhere, such as an email          |
+| `issueHelpdeskAccessToken`, `revokeHelpdeskAccessTokens` | Tokens for links in your notifications                 |
+| `sweepHelpdeskOutbox`                                    | Deliver due events                                     |
+| `purgeHelpdeskOrganization`                              | Delete a deleted organization's helpdesk               |
+| `numberHelpdeskTickets`                                  | Once, after an [upgrade from 0.0.2](docs/UPGRADING.md) |
 
 Lists return `{ items, nextCursor }`; pass `nextCursor` back as `cursor`. All options are documented in
 [`HelpdeskOptions`](src/plugin/options.ts).
 
 ## Documentation
 
-[Permissions](docs/PERMISSIONS.md) · [Hooks and events](docs/HOOKS.md) · [Security model](docs/SECURITY.md) ·
+[Upgrading](docs/UPGRADING.md) · [Permissions](docs/PERMISSIONS.md) · [Hooks and events](docs/HOOKS.md) · [Security model](docs/SECURITY.md) ·
 [Database and transactions](docs/DATABASE-DESIGN.md) · [Domain model](docs/DOMAIN-MODEL.md) ·
 [Provider contracts](docs/PROVIDER-CONTRACTS.md) · [Compatibility](docs/COMPATIBILITY.md) ·
 [Performance](docs/PERFORMANCE.md) · [Architecture](docs/ARCHITECTURE.md) · [Specification](docs/SPECIFICATION.md) ·

@@ -72,7 +72,7 @@ describe("customers", () => {
   test("customer responses expose only the allow-listed fields", async () => {
     const { json, text } = await submit();
     expect(Object.keys(json.ticket).sort()).toEqual(
-      ["closedAt", "createdAt", "id", "status", "subject"].sort(),
+      ["closedAt", "createdAt", "id", "number", "status", "subject"].sort(),
     );
     for (const secret of ["scopeKey", "assigneeId", "dedupeKey", "tokenHash", "contactId"]) {
       expect(text).not.toContain(secret);

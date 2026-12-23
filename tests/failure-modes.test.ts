@@ -228,6 +228,56 @@ test("a database failure is not blamed on an id of an unusual format", async () 
   const auth = await createAuth({}, { database, advanced: { database: { generateId: "uuid" } } });
   await auth.api.ingestHelpdeskTicket({ body: mail }); // Better Auth checks the schema once.
   database.run("DROP TABLE helpdeskContact");
-  const call = auth.api.ingestHelpdeskTicket({ body: { ...mail, organizationId: "legacy-id" } });
+  const call = auth.api.ingestHelpdeskTicket({
+    body: { ...mail, idempotencyKey: "another-key", organizationId: "legacy-id" },
+  });
   await expect(call).rejects.toThrow("no such table");
+});
+
+test("a conversation is not opened in a ticket that is given to somebody else meanwhile", async () => {
+  let meanwhile = async () => {};
+  let store: HelpdeskRepository | undefined;
+  const { auth } = await tampered(
+    (repository) => {
+      store = repository;
+      return {
+        ...repository,
+        transaction: async (work) => {
+          await meanwhile();
+          return repository.transaction(work);
+        },
+      };
+    },
+    { agents: { resolveRoles: () => "restricted" } },
+  );
+  const [rita, other] = [await signUp(auth), await signUp(auth)];
+  const { ticket } = await auth.api.ingestHelpdeskTicket({ body: mail });
+  const scope = { type: "instance", id: "default" } as const;
+  const give = async (assigneeId: string) => {
+    await store?.tickets.update(scope, ticket.id, { assigneeId });
+  };
+  const open = () =>
+    auth.api.createHelpdeskConversation({
+      body: { ticketId: ticket.id, channel: "phone" },
+      headers: rita.headers,
+    });
+  await give(rita.id);
+  await open();
+  meanwhile = () => give(other.id);
+  expect(await codeOf(open())).toBe("TICKET_NOT_FOUND");
+});
+
+test("a user can be deleted when the helpdesk fails to forget them", async () => {
+  const { auth } = await tampered((repository) => {
+    const store: HelpdeskRepository = {
+      ...repository,
+      transaction: (work) => work(store),
+      forgetUser: () => Promise.reject(new Error("database gone")),
+    };
+    return store;
+  });
+  const user = await signUp(auth);
+  const { internalAdapter } = await auth.$context;
+  await internalAdapter.deleteUser(user.id);
+  expect(await internalAdapter.findUserById(user.id)).toBeNull();
 });

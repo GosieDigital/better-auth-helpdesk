@@ -17,6 +17,7 @@ export const helpdeskClient = ({ customerToken }: HelpdeskClientOptions = {}) =>
     pathMethods: {
       "/helpdesk/agent/me": "GET",
       "/helpdesk/ticket/get": "GET",
+      "/helpdesk/ticket/get-by-number": "GET",
       "/helpdesk/ticket/list": "GET",
       "/helpdesk/conversation/list": "GET",
       "/helpdesk/message/list": "GET",

@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
 import { DEFAULT_ROLES, HELPDESK_PERMISSIONS, type HelpdeskPermission } from "../src/index.js";
-import { createAuth, signUp } from "./harness.js";
+import { createAuth, repositoryOf, signUp } from "./harness.js";
 
 /** One role per permission, so that a test can grant any combination. */
 const roles = Object.fromEntries(HELPDESK_PERMISSIONS.map((name) => [name, [name]]));
@@ -23,10 +23,30 @@ async function setup() {
   const { ticket, conversation } = await api.createHelpdeskTicket({ body: filed, headers });
   const ticketId = ticket.id;
   const conversationId = conversation.id;
+  const store = await repositoryOf(auth);
+  /** For operations that use a contact up. */
+  const newContact = async () =>
+    (
+      await store.contacts.findOrCreate(
+        { type: "instance", id: "default" },
+        {
+          identityKey: crypto.randomUUID(),
+          email: "n@example.com",
+          emailVerified: false,
+          name: null,
+          userId: null,
+          createdAt: new Date(),
+        },
+      )
+    ).contact.id;
 
   /** Every agent operation, with exactly the permissions it needs. */
   const operations: Record<string, [HelpdeskPermission[], () => Promise<unknown>]> = {
     "ticket.get": [["ticket:read"], () => api.getHelpdeskTicket({ query: { ticketId }, headers })],
+    "ticket.getByNumber": [
+      ["ticket:read"],
+      () => api.getHelpdeskTicketByNumber({ query: { number: 1 }, headers }),
+    ],
     "ticket.list": [["ticket:read"], () => api.listHelpdeskTickets({ query: {}, headers })],
     "ticket.create": [
       ["ticket:read", "ticket:create"],
@@ -53,7 +73,7 @@ async function setup() {
       () => api.createHelpdeskConversation({ body: { ticketId, channel: "phone" }, headers }),
     ],
     "conversation.list": [
-      ["conversation:read"],
+      ["ticket:read", "conversation:read"],
       () => api.listHelpdeskConversations({ query: { ticketId }, headers }),
     ],
     "message.send": [
@@ -69,7 +89,7 @@ async function setup() {
         }),
     ],
     "message.list": [
-      ["conversation:read"],
+      ["ticket:read", "conversation:read"],
       () => api.listHelpdeskMessages({ query: { conversationId }, headers }),
     ],
     "contact.create": [
@@ -81,6 +101,45 @@ async function setup() {
       () => api.getHelpdeskContact({ query: { contactId: contact.id }, headers }),
     ],
     "contact.list": [["contact:read"], () => api.listHelpdeskContacts({ query: {}, headers })],
+    "contact.update": [
+      ["contact:read", "contact:update"],
+      async () =>
+        api.updateHelpdeskContact({ body: { contactId: await newContact(), name: "N" }, headers }),
+    ],
+    "contact.merge": [
+      ["contact:read", "contact:merge", "ticket:read"],
+      async () =>
+        api.mergeHelpdeskContacts({
+          body: { sourceId: await newContact(), targetId: await newContact() },
+          headers,
+        }),
+    ],
+    "contact.delete": [
+      ["contact:read", "contact:delete", "ticket:read"],
+      async () =>
+        api.deleteHelpdeskContact({
+          body: { contactId: await newContact(), mode: "erase" },
+          headers,
+        }),
+    ],
+    "contact.export": [
+      ["contact:read", "contact:export", "ticket:read", "conversation:read"],
+      () => api.exportHelpdeskContact({ body: { contactId: contact.id }, headers }),
+    ],
+    "contact.export, with notes": [
+      [
+        "contact:read",
+        "contact:export",
+        "ticket:read",
+        "conversation:read",
+        "message:read-internal",
+      ],
+      () =>
+        api.exportHelpdeskContact({
+          body: { contactId: contact.id, includeInternal: true },
+          headers,
+        }),
+    ],
     "event.listDead": [
       ["helpdesk:admin"],
       () => api.listHelpdeskDeadEvents({ query: {}, headers }),
@@ -124,7 +183,12 @@ describe("every agent operation", () => {
       actual[name] = await answer(name, needed);
       expected[name] = "allowed";
       for (const missing of needed) {
-        const rest = HELPDESK_PERMISSIONS.filter((permission) => permission !== missing);
+        // Without the narrower ones too: they would grant a part of it.
+        const rest = HELPDESK_PERMISSIONS.filter(
+          (permission) =>
+            permission !== missing &&
+            !(missing.endsWith(":read") && permission.startsWith(`${missing}-`)),
+        );
         actual[`${name} without ${missing}`] = await answer(name, rest);
         expected[`${name} without ${missing}`] = "HELPDESK_FORBIDDEN";
       }
@@ -169,9 +233,14 @@ test("the built-in roles can do what docs/PERMISSIONS.md says", async () => {
   };
   const all = Object.keys(operations);
   expect(await can("admin")).toEqual(all);
-  expect(await can("agent")).toEqual(all.filter((name) => !name.startsWith("event.")));
+  expect(await can("agent")).toEqual(
+    all.filter((name) => !/^(event|contact\.(merge|delete|export))/.test(name)),
+  );
+  // The ticket is not theirs, and nobody's.
+  expect(await can("restricted")).toEqual(["ticket.list"]);
   expect(await can("viewer")).toEqual([
     "ticket.get",
+    "ticket.getByNumber",
     "ticket.list",
     "conversation.list",
     "message.list",
@@ -187,10 +256,23 @@ test("internal notes need message:read-internal", async () => {
     await answer("ticket.get", permissions);
     return JSON.stringify(await operations["message.list"]?.[1]());
   };
-  expect(await list(["conversation:read"])).not.toContain("NOTE");
-  expect(await list(["conversation:read", "message:read-internal"])).toContain("NOTE");
+  const reader = ["ticket:read", "conversation:read"] as const;
+  expect(await list(reader)).not.toContain("NOTE");
+  expect(await list([...reader, "message:read-internal"])).toContain("NOTE");
   expect((await auth.api.getHelpdeskAgent({ query: {}, headers })).permissions).toEqual([
+    "ticket:read",
     "conversation:read",
     "message:read-internal",
+  ]);
+});
+
+test("a role with the name of a built-in one replaces it", async () => {
+  const auth = await createAuth({
+    agents: { resolveRoles: () => "restricted" },
+    roles: { restricted: ["ticket:read"] },
+  });
+  const { headers } = await signUp(auth);
+  expect((await auth.api.getHelpdeskAgent({ query: {}, headers })).permissions).toEqual([
+    "ticket:read",
   ]);
 });

@@ -22,6 +22,7 @@ bun run check
 | `bun run test:postgres` | The repository contract holds on PostgreSQL. Needs `TEST_POSTGRES_URL` for a disposable database                  |
 | `bun run test:mysql`    | The same on MySQL. Needs `TEST_MYSQL_URL` for a disposable server, without a database name                        |
 | `bun run test:orm`      | The same through Drizzle and Prisma. Needs both variables                                                         |
+| `bun run test:upgrade`  | Databases that the published 0.0.2 created and filled can be migrated and used. Needs both variables              |
 | `bun run bench`         | Prints baselines for the hot paths                                                                                |
 
 ## Before you change something
@@ -70,8 +71,7 @@ Commit the file it creates. A change that users will not notice gets an empty on
 bun run changeset --empty
 ```
 
-Versions and `CHANGELOG.md` are generated from these files. Do not edit either by hand. The one exception is 0.0.1
-itself, which [has no changeset](docs/RELEASING.md#the-first-release-001).
+Versions and `CHANGELOG.md` are generated from these files. Do not edit either by hand. The one exception was 0.0.1.
 
 ## Working with Claude Code
 
