@@ -2,7 +2,7 @@ import type { NewHelpdeskEvent } from "../events/events.js";
 import type { TicketPatch } from "../events/hooks.js";
 import type { HelpdeskRepository, MessageQuery, TicketQuery } from "../repositories/contract.js";
 import { randomToken, sha256 } from "../shared/crypto.js";
-import { createContactOperations } from "./contacts.js";
+import { createContactOperations, emailIdentityKey } from "./contacts.js";
 import { HelpdeskError } from "./errors.js";
 import {
   createOperations,
@@ -33,7 +33,10 @@ export interface CreateTicketInput {
   priority?: TicketPriority | undefined;
   channel?: string | undefined;
   idempotencyKey?: string | undefined;
-  /** For mail: the key then belongs to this address, whoever its contact is by now. */
+  /**
+   * The address of a mail or a visitor. The ticket is only filed while the contact has it. An
+   * idempotency key then belongs to this address, whoever its contact is by now.
+   */
   sender?: string | undefined;
   /** Also return a token that opens this ticket for its customer. */
   issueAccessToken?: boolean | undefined;
@@ -160,9 +163,9 @@ export function createHelpdeskService(deps: ServiceDeps) {
             if (sender === undefined) return issueToken(tx, scope, ticket, new Date());
             // The ticket may belong to somebody else by now, or to a new address, and the token
             // would go to the old one. Locked, so that it stays true until we commit.
-            const contact = await tx.contacts.lock(scope, ticket.contactId);
-            const stillTheirs = contact?.email === sender && contact.userId === null;
-            return stillTheirs ? storeToken(tx, scope, ticket, new Date()) : null;
+            const identityKey = await emailIdentityKey(sender);
+            const theirs = await tx.contacts.lock(scope, ticket.contactId, { identityKey });
+            return theirs && storeToken(tx, scope, ticket, new Date());
           })
         : null,
     };
@@ -317,11 +320,14 @@ export function createHelpdeskService(deps: ServiceDeps) {
             }),
           );
           const now = new Date();
+          // Without it, a new address of the contact would get what the old one wrote, and the old
+          // one a token for it.
+          const guard = sender === undefined ? {} : { identityKey: await emailIdentityKey(sender) };
           const attempt = () =>
             commit(access, now, async (tx, emit) => {
               // A merge or deletion of the contact waits for us, or we for it. Without this lock
               // the ticket could stay behind on a merged contact.
-              if (!(await tx.contacts.lock(scope, contactId))) {
+              if (!(await tx.contacts.lock(scope, contactId, guard))) {
                 throw new HelpdeskError("CONTACT_NOT_FOUND");
               }
               const number = await tx.counters.next(scope);

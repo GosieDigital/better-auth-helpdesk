@@ -309,6 +309,10 @@ describe("contacts", () => {
       const { ticket } = await deliver(body);
       await merge(ticket.contactId, account.contactId);
       expect((await deliver(body)).accessToken).toBeNull();
+      // Nor when the account is gone.
+      await (await auth.$context).internalAdapter.deleteUser(user.id);
+      expect((await get(account.contactId)).userId).toBeNull();
+      expect((await deliver(body)).accessToken).toBeNull();
     });
 
     test("a mail that is being filed during the merge gets a contact of its own", async () => {

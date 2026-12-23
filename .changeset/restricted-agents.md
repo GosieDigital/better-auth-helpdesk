@@ -31,6 +31,10 @@ Customers still cannot link tickets that they filed as visitors to an account. [
 - A mail that is ingested again gets a new access token only while the ticket still belongs to that address.
 - The outbox no longer stores the messages of your hooks' errors, which could name a person after they were deleted. [Clear the old ones once](https://github.com/GosieDigital/better-auth-helpdesk/blob/main/docs/SECURITY.md#deleting-personal-data)
 
+- `resolveRoles`, `canSubmit` and the role mapping use the user's current row, no longer the copy in the session. That copy lacks fields with `returned: false`, and with `secondaryStorage` it stayed when you changed the row yourself, so a suspended user could keep access.
+- A user banned with the optional `admin()` plugin is no agent and cannot be assigned a ticket, also if the ban was written to the database directly.
+- The session of a deleted user no longer opens their tickets, also with `secondaryStorage`.
+
 **Fixed**
 
 - Two requests of one user no longer overwrite each other's update of the contact.

@@ -6,10 +6,10 @@
 
 |                     | ESM      | Minified | Gzip     | Budget   |
 | ------------------- | -------- | -------- | -------- | -------- |
-| `index.js` (server) | 96.0 KiB | 54.4 KiB | 15.9 KiB | 16.1 KiB |
+| `index.js` (server) | 96.6 KiB | 54.7 KiB | 15.9 KiB | 16.1 KiB |
 | `client.js`         | 1.1 KiB  | 0.8 KiB  | 0.3 KiB  | 0.7 KiB  |
 
-Type declarations: 165.0 KiB. No CommonJS output ([why](DECISIONS/0006-dependencies-and-esm.md)).
+Type declarations: 165.7 KiB. No CommonJS output ([why](DECISIONS/0006-dependencies-and-esm.md)).
 
 |                                                       | Count                                                  |
 | ----------------------------------------------------- | ------------------------------------------------------ |
@@ -49,6 +49,8 @@ What the numbers say:
 - About half of reading a ticket is Better Auth's own session lookup, here measured as `getSession`. That part
   varied by more than half between runs.
 
+- Each request with a session reads the user's row once more, by its primary key, because the copy in a session can be stale.
+  That costs about as much as the line "find ticket: bare adapter". The table is from before this read was added.
 - Restricting an agent to assigned tickets costs nothing measurable. `ticket:read-team` adds two queries to each request,
   one for the memberships and one for the teams.
 - Filing takes one more lock and one counter update than in 0.0.2. **Tickets of one scope are stored one after the other,**

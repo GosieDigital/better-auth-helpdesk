@@ -31,6 +31,9 @@ contract tests do.
   new fields of `Contact`. `contacts.list` leaves out merged and anonymized contacts unless asked for `mergedIntoId`.
 - **Must not be ignored:** `within` in `tickets.list` and `contactId`, `assigneeId` and `teamId` in the guard of
   `tickets.update`. They are what keeps restricted agents out. An implementation that skips them shows every ticket.
+- **`guard` in `contacts.lock` too.** The database has to compare it with the current row, after waiting for other
+  transactions. A merge, a visitor's ticket and its token rely on it. Reading the contact first and comparing in code is
+  not enough: MySQL then returns the row from before the wait.
 - `tickets.create` gets `number`, unique within the scope.
 - `purge` also deletes the counter.
 

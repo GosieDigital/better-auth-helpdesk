@@ -62,7 +62,7 @@ export interface HelpdeskOptions {
      */
     canSubmit?: (input: {
       scope: HelpdeskScope;
-      /** Null for an anonymous visitor. */
+      /** Read from the database, like that of `HelpdeskRoleResolver`. Null for a visitor. */
       user: (User & Record<string, unknown>) | null;
       email: string;
       headers: Headers | undefined;

@@ -101,9 +101,11 @@ export interface HelpdeskRepository {
     findById(scope: HelpdeskScope, id: string): Promise<Contact | null>;
     /**
      * Keeps others from locking or changing the contact until the transaction ends, and changes
-     * nothing. Null if it does not exist, or was merged or anonymized.
+     * nothing. Null if it does not exist, was merged or anonymized, or is not what `guard` says.
+     * The database must compare the guard with the current row, after it has waited for others.
+     * Do not compare the result instead: MySQL may return the row as it was before the wait.
      */
-    lock(scope: HelpdeskScope, id: string): Promise<Contact | null>;
+    lock(scope: HelpdeskScope, id: string, guard?: ContactGuard): Promise<Contact | null>;
     /**
      * Atomically applies `patch` and increments `version`. Null under the conditions of `lock`, or
      * if `version` is another one. Throws if another contact has the `identityKey`.
@@ -187,6 +189,12 @@ export type NewContact = Pick<
   Contact,
   "email" | "emailVerified" | "name" | "userId" | "createdAt"
 > & { identityKey: string };
+
+/** What must be true of the stored contact for a lock to be given. */
+export interface ContactGuard {
+  version?: number;
+  identityKey?: string;
+}
 
 /** What must be true of the stored ticket for an update to happen. `null` means "none". */
 export interface TicketGuard {

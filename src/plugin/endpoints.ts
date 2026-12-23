@@ -486,11 +486,12 @@ export function createEndpoints(runtimeFor: (context: AuthContext) => HelpdeskRu
       async (ctx) =>
         ctx.json(
           await respond(ctx, async (runtime) => {
-            const { scope, findContact, anonymous } = await submitterAccess(runtime, ctx, ctx.body);
+            const { scope, findContact, sender } = await submitterAccess(runtime, ctx, ctx.body);
             const created = await fileAsCustomer(runtime, scope, findContact, {
               subject: ctx.body.subject,
               body: ctx.body.body,
-              issueAccessToken: anonymous,
+              issueAccessToken: sender !== undefined,
+              sender,
             });
             return {
               ticket: toCustomerTicket(created.ticket),
@@ -743,8 +744,8 @@ const createRespond =
   };
 
 /**
- * Files a ticket for whoever `findContact` finds. Once more if that contact was merged or
- * deleted in between: its identity belongs to a new contact then.
+ * Files a ticket for whoever `findContact` finds. Once more if that contact was merged, deleted or
+ * given another address in between: its identity belongs to a new contact then.
  */
 async function fileAsCustomer(
   { service }: HelpdeskRuntime,

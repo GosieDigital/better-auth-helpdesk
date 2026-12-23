@@ -98,6 +98,10 @@ erasing lock the contact first, which is what keeps a ticket from being filed fo
 If the database still reports a deadlock, the transaction runs again, up to five times. That is why before hooks run
 outside of it.
 
+What must still be true once a lock is held is part of the lock's `where`: the `version` of both contacts for a merge, and
+the `identityKey` of a visitor's contact for a ticket and its token. The row that comes back is not compared. In MySQL's
+REPEATABLE READ it is read from a snapshot that may be older than the lock.
+
 Erasing reads ids in portions but deletes everything in one transaction. Requests for that contact wait meanwhile.
 
 Upgrading an existing database: [UPGRADING.md](UPGRADING.md).

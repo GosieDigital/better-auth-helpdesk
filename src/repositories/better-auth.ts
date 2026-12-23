@@ -207,10 +207,15 @@ function build(
         }
       },
       findById: (scope, id) => findOne(db, MODELS.contact, scope, "id", id, toContact),
-      async lock(scope, id) {
+      async lock(scope, id, guard) {
+        const where = activeContact(scope, id);
+        for (const field of ["version", "identityKey"] as const) {
+          const value = guard?.[field];
+          if (value !== undefined) where.push(is(field, value));
+        }
         const row = await db.incrementOne<Row>({
           model: MODELS.contact,
-          where: activeContact(scope, id),
+          where,
           // Writes what is there. A new `version` would tell whoever sees the contact that
           // something was filed for it.
           increment: {},

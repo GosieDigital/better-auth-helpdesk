@@ -17,11 +17,12 @@ export const TOKEN_HEADER = "x-helpdesk-token";
 /** Access for the signed-in user as an agent. Requires a session middleware to have run. */
 export async function agentAccess(
   runtime: HelpdeskRuntime,
-  session: { user: Record<string, unknown>; session: Record<string, unknown> },
+  session: { user: { id: string }; session: Record<string, unknown> },
   requestedOrganizationId: string | undefined,
   { needsTeams = false }: { needsTeams?: boolean | undefined } = {},
 ): Promise<HelpdeskAccess> {
-  const user = session.user as HelpdeskUser;
+  const user = await runtime.findUser(session.user.id);
+  if (!user) throw new HelpdeskError("HELPDESK_UNAUTHORIZED");
   let scope = SINGLE_TENANT_SCOPE;
   let role: string | null = null;
   if (runtime.organizationMode) {
@@ -65,7 +66,10 @@ export async function customerAccess(
   }
   // Not the cookie cache: a revoked session must stop working at once.
   const session = await getAuthoritativeSessionFromCtx(ctx);
-  if (!session) throw new HelpdeskError("HELPDESK_UNAUTHORIZED");
+  // In a secondary storage, a session can outlive its user.
+  if (!session || !(await runtime.findUser(session.user.id))) {
+    throw new HelpdeskError("HELPDESK_UNAUTHORIZED");
+  }
   const scope = await requestedScope(runtime, requestedOrganizationId);
   const contact =
     scope &&
@@ -88,11 +92,13 @@ export async function submitterAccess(
   scope: HelpdeskScope;
   /** Separate, so that it can be repeated without asking `canSubmit` again. */
   findContact: () => Promise<Contact>;
-  anonymous: boolean;
+  /** The typed address of a visitor, which nobody has checked. */
+  sender: string | undefined;
 }> {
   const { allowAnonymous = false, canSubmit } = runtime.options.customers ?? {};
   const session = await getAuthoritativeSessionFromCtx(ctx);
-  const user = (session?.user ?? null) as HelpdeskUser | null;
+  const user = session && (await runtime.findUser(session.user.id));
+  if (session && !user) throw new HelpdeskError("HELPDESK_UNAUTHORIZED");
   // A session wins over a typed address: the contact must be who Better Auth says it is.
   const email = user ? user.email : input.email;
   if (!user && !allowAnonymous) throw new HelpdeskError("HELPDESK_UNAUTHORIZED");
@@ -115,7 +121,7 @@ export async function submitterAccess(
               await emailContact({ email, name: input.name }),
             )
           ).contact,
-    anonymous: user === null,
+    sender: user ? undefined : normalizeEmail(email),
   };
 }
 

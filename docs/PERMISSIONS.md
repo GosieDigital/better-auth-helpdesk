@@ -33,8 +33,13 @@ agents: {
 The type of this function is exported as `HelpdeskRoleResolver`. It is also asked whether somebody can be assigned to a
 ticket. Then there is no request of theirs, which is why it gets a user and no session. It is not called for ticket tokens.
 
-Agent requests read the session from the database, not from Better Auth's cookie cache. A removed member
-or a revoked session loses access with the next request.
+Agent requests read the session from where Better Auth stores it, not from its cookie cache, and then the user and their
+membership from the database. A removed member, a revoked session, a banned user or a changed role therefore counts
+from the next request on, also if you use `secondaryStorage` and change the row yourself. `resolveRoles` gets that row
+with all additional fields, also those with `returned: false`. If you mark suspended users with a field of your own,
+`resolveRoles` has to check it. A user banned with Better Auth's optional `admin()` plugin is no agent, whatever
+`resolveRoles` says. A request that is already running keeps the permissions
+it started with.
 
 ## Built-in roles
 

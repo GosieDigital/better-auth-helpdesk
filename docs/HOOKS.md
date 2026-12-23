@@ -27,6 +27,8 @@ helpdesk({
   operation, is logged, and reaches the caller only as `HOOK_FAILED`.
 - A repeated idempotent request returns the first result without running them again. A mail that is delivered again after
   its contact was erased is not a repeat any more: it files a new ticket.
+- `beforeTicketCreate` runs a second time for one request if the visitor's contact is merged, deleted or given another
+  address at that moment. The ticket then goes to a new contact, which `input.contactId` names.
 - A ticket's first message runs `beforeTicketCreate`, not `beforeMessageSend`.
 
 ## Do not call the helpdesk inside a Better Auth transaction

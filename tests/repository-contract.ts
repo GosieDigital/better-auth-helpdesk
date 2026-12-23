@@ -330,6 +330,26 @@ export function repositoryContract(
       expect(await repo.contacts.findById(A, contact.id)).toEqual(updated);
     });
 
+    test("a contact is only locked while it is what the guard says", async () => {
+      const identityKey = crypto.randomUUID();
+      const input = {
+        identityKey,
+        email: "guarded@example.com",
+        emailVerified: false,
+        name: null,
+        userId: null,
+        createdAt: new Date(),
+      };
+      const { contact } = await repo.contacts.findOrCreate(A, input);
+      const { id, version } = contact;
+      expect(await repo.contacts.lock(A, id, { version, identityKey })).toEqual(contact);
+      expect(await repo.contacts.lock(A, id, { version: version + 1 })).toBeNull();
+      expect(await repo.contacts.lock(A, id, { identityKey: "another" })).toBeNull();
+      expect(await repo.contacts.lock(B, id, { version, identityKey })).toBeNull();
+      // It locks, and changes nothing.
+      expect(await repo.contacts.findById(A, id)).toEqual(contact);
+    });
+
     test("of concurrent updates to one version of a contact, exactly one wins", async () => {
       const { id, version } = await contactIn(A);
       // Filing a ticket must not look like a change of the contact.

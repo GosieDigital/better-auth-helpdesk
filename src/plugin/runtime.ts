@@ -23,7 +23,8 @@ export function createRuntime(options: HelpdeskOptions, context: AuthContext) {
   const organizationMode = options.tenancy === "organization";
   // `user.role` is only trustworthy when the admin plugin owns it. Without that
   // plugin it could be an additional field that users set themselves.
-  const trustUserRole = !organizationMode && context.hasPlugin("admin");
+  const adminPlugin = context.hasPlugin("admin");
+  const trustUserRole = !organizationMode && adminPlugin;
   const logError = (message: string, error: unknown) =>
     logger.error(`[helpdesk] ${message}`, error);
 
@@ -37,6 +38,10 @@ export function createRuntime(options: HelpdeskOptions, context: AuthContext) {
     background: context.runInBackgroundOrAwait,
   });
 
+  /**
+   * The user's row, for whatever depends on more than their id. The copy in a session lacks the
+   * fields with `returned: false`, and in a secondary storage it stays when the row changes.
+   */
   const findUser = (userId: string) =>
     adapter.findOne<HelpdeskUser>({ model: "user", where: [{ field: "id", value: userId }] });
 
@@ -103,6 +108,12 @@ export function createRuntime(options: HelpdeskOptions, context: AuthContext) {
     scope: HelpdeskScope,
     memberRole: string | null,
   ) {
+    // Better Auth ends the sessions of a user it bans, but not if the row is changed by others. It
+    // removes an expired ban only when the user signs in.
+    const { banned, banExpires } = user as { banned?: boolean; banExpires?: Date | null };
+    if (adminPlugin && banned && !(banExpires && new Date(banExpires).getTime() <= Date.now())) {
+      return roles.permissionsFor([]);
+    }
     const resolve = options.agents?.resolveRoles;
     if (resolve) {
       const resolved = await resolve({ user, scope, organizationRole: memberRole });
@@ -157,6 +168,7 @@ export function createRuntime(options: HelpdeskOptions, context: AuthContext) {
     repository,
     dispatcher,
     service,
+    findUser,
     findMembership,
     teamIdsOf,
     permissionsOf,

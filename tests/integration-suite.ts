@@ -1,6 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import { type BetterAuthOptions, betterAuth, type DBAdapter } from "better-auth";
-import { type HelpdeskOptions, type HelpdeskRepository, helpdesk } from "../src/index.js";
+import {
+  type Contact,
+  type HelpdeskOptions,
+  type HelpdeskRepository,
+  helpdesk,
+} from "../src/index.js";
 import { createBetterAuthRepository } from "../src/repositories/better-auth.js";
 import { codeOf, respell, signUp } from "./harness.js";
 import { integrationOptions } from "./integration-options.js";
@@ -334,6 +339,132 @@ export function integrationSuite(
         expect(merged.filter(Boolean)).toHaveLength(1);
       }
     });
+
+    /**
+     * For a before hook, so after the decision: gives the contact another address in a transaction
+     * that is still open when the hook returns. What follows has to wait for it. SQLite has one
+     * connection and nothing can overlap, so there the change is complete.
+     */
+    function changeOnce() {
+      const email = `${crypto.randomUUID()}@example.com`;
+      let committed: Promise<unknown> | undefined;
+      return {
+        email,
+        committed: () => committed,
+        async start({ id, version }: { id: string; version: number }) {
+          if (committed) return;
+          const store = await repository();
+          const written = Promise.withResolvers<void>();
+          committed = store.transaction(async (tx) => {
+            const patch = { email, identityKey: `email:${email}` };
+            const scope = { type: "instance", id: "default" } as const;
+            expect(await tx.contacts.update(scope, id, patch, { version })).not.toBeNull();
+            written.resolve();
+            if (!name.includes("SQLite")) await Bun.sleep(200);
+          });
+          await (name.includes("SQLite") ? committed : Promise.race([written.promise, committed]));
+        },
+      };
+    }
+
+    // The merge has locked the first contact and waits for the second, or waits for the first.
+    for (const role of ["source", "target"] as const) {
+      for (const position of ["first", "second"] as const) {
+        test(`a merge sees that its ${role}, locked ${position}, has changed while it waited`, async () => {
+          const change = changeOnce();
+          let changed: Contact | undefined;
+          const { auth, headers } = await setup({
+            hooks: { beforeContactMerge: () => changed && change.start(changed) },
+          });
+          const { contact, file, count } = await desk();
+          const [first, second] = [await contact(), await contact()].sort((a, b) =>
+            a.id < b.id ? -1 : 1,
+          ) as [Contact, Contact];
+          const other = position === "first" ? second : first;
+          changed = position === "first" ? first : second;
+          const [source, target] = role === "source" ? [changed, other] : [other, changed];
+          await file(source.id);
+
+          const body = { sourceId: source.id, targetId: target.id };
+          expect(await outcome(auth.api.mergeHelpdeskContacts({ body, headers }))).toBe(
+            "CONTACT_CONFLICT",
+          );
+          await change.committed();
+
+          const get = (contactId: string) =>
+            auth.api.getHelpdeskContact({ query: { contactId }, headers });
+          expect((await get(source.id)).mergedIntoId).toBeNull();
+          expect((await get(changed.id)).email).toBe(change.email);
+          expect([await count(source.id), await count(target.id)]).toEqual([1, 0]);
+        });
+      }
+    }
+
+    test("a merge only happens to the contact that its hook was shown", async () => {
+      const shown = new Map<string, string>();
+      const { auth, headers } = await setup({
+        hooks: { beforeContactMerge: ({ source }) => void shown.set(source.id, source.email) },
+      });
+      const { contact } = await desk();
+      // One after the other: with many at once, the merges wait for connections instead.
+      for (let index = 0; index < 60; index++) {
+        // Locked in this order, so the source is the one that the merge may have to wait for.
+        const [target, source] = [await contact(), await contact()].sort((a, b) =>
+          a.id < b.id ? -1 : 1,
+        ) as [Contact, Contact];
+        await Promise.all([
+          Bun.sleep(index % 6).then(() =>
+            outcome(
+              auth.api.updateHelpdeskContact({
+                body: { contactId: source.id, email: `${crypto.randomUUID()}@example.com` },
+                headers,
+              }),
+            ),
+          ),
+          outcome(
+            auth.api.mergeHelpdeskContacts({
+              body: { sourceId: source.id, targetId: target.id },
+              headers,
+            }),
+          ),
+        ]);
+        const now = await auth.api.getHelpdeskContact({ query: { contactId: source.id }, headers });
+        if (now.mergedIntoId) expect(now.email).toBe(shown.get(source.id) as string);
+      }
+    });
+
+    for (const via of ["mail", "form"] as const) {
+      test(`a ticket by ${via} stays with its address when the contact gets another one meanwhile`, async () => {
+        const change = changeOnce();
+        let before: Contact | undefined;
+        const { auth, headers } = await setup({
+          customers: { allowAnonymous: true },
+          hooks: { beforeTicketCreate: () => before && change.start(before) },
+        });
+        const { contact, count } = await desk();
+        before = await contact();
+        const input = { email: before.email, subject: "S", body: "B" };
+        const created =
+          via === "mail"
+            ? auth.api.ingestHelpdeskTicket({ body: { ...input, issueAccessToken: true } })
+            : auth.api.createHelpdeskCustomerTicket({ body: input });
+        const { ticket, accessToken } = await created;
+        await change.committed();
+        const { contactId } = await auth.api.getHelpdeskTicket({
+          query: { ticketId: ticket.id },
+          headers,
+        });
+        const owner = await auth.api.getHelpdeskContact({ query: { contactId }, headers });
+        expect([owner.id === before.id, owner.email]).toEqual([false, before.email]);
+        expect(await count(before.id)).toBe(0);
+        // The token belongs to the sender's own contact, and opens this ticket only.
+        const opened = await auth.api.getHelpdeskCustomerTicket({
+          query: { ticketId: ticket.id },
+          headers: new Headers({ "x-helpdesk-token": accessToken as string }),
+        });
+        expect(opened.id).toBe(ticket.id);
+      });
+    }
 
     test("a customer's replies and a merge do not lose or misplace anything", async () => {
       const { auth, contact, merge, messages, api, headers } = await desk();

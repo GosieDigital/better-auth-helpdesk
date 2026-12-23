@@ -70,17 +70,12 @@ export function createContactOperations(
     const now = new Date();
     return commit(access, now, async (tx, emit) => {
       // Always in the same order, so that A into B and B into A do not wait for each other.
-      const locked = new Map<string, Contact>();
-      for (const id of [source.id, target.id].sort()) {
-        const contact = await tx.contacts.lock(scope, id);
-        // Merged or deleted since we looked.
-        if (!contact) throw new HelpdeskError("CONTACT_CONFLICT");
-        locked.set(id, contact);
+      for (const { id, version } of [source, target].sort((a, b) => (a.id < b.id ? -1 : 1))) {
+        // Changed, merged or deleted since: not what the caller and the hook decided about.
+        if (!(await tx.contacts.lock(scope, id, { version }))) {
+          throw new HelpdeskError("CONTACT_CONFLICT");
+        }
       }
-      const from = locked.get(source.id);
-      // With another address or account it is not what the caller decided about.
-      if (from?.email !== source.email || from.userId) throw new HelpdeskError("CONTACT_CONFLICT");
-
       await tx.tickets.reassignContact(scope, source.id, target.id);
       await tx.accessTokens.deleteByContact(scope, source.id);
       await tx.contacts.markMerged(scope, source.id, target.id, now);
@@ -88,7 +83,7 @@ export function createContactOperations(
         type: "contact.merged",
         data: { sourceId: source.id, targetId: target.id },
       });
-      return locked.get(target.id) as Contact;
+      return target;
     });
   }
 
