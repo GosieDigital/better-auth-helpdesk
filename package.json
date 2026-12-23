@@ -1,6 +1,6 @@
 {
   "name": "@gosiedigital/better-auth-helpdesk",
-  "version": "0.0.2",
+  "version": "0.0.3",
   "description": "Headless helpdesk plugin for Better Auth: tickets, conversations, contacts and permissions on your existing auth and database.",
   "license": "MIT",
   "author": "GosieDigital",
