@@ -108,6 +108,8 @@ helpdesk({
 - **A list shows one view:** `all`, `assigned`, `team` or `unassigned`. Without `view` it is the widest one the agent
   has, in this order. A UI for restricted agents needs a tab for each view. Filters narrow a view and never widen it.
   Agents with `ticket:read` may use every view.
+- **The filter `unassigned` is not the view `unassigned`.** The filter asks for tickets without an agent, also if they belong to
+  a team. The view shows only tickets without an agent **and** without a team.
 - **Teams are read for each request,** and only those of the ticket's organization count. Who leaves a team loses its
   tickets with the next request. Without the organization plugin nobody has a team.
 - **Assigning a ticket away takes it away,** also in the middle of an operation: a message that is being written to it is
