@@ -203,13 +203,16 @@ keys contain only the id, the two organizations then share their rows: each sees
 
 - **When:** before the first operation of each process, and before anything else in it, also in the hooks on Better Auth's users. Not in Better Auth's `init`, because the tables may not exist when it generates or migrates the
   schema.
-- **How:** by behavior, not by the names of collations, so it works on every database. It takes the id of an organization that exists, changes one ASCII letter to the other case, and looks for that. If the same
+- **How:** by behavior, not by the names of collations, so it works on every database. It takes the id of an organization that exists, changes one ASCII letter to the other case (`i` only if there is no other, because Turkish collations treat it differently), and looks for that. If the same
   organization is found, the column ignores case, and nothing can go wrong. If not, it does the same with a stored `scopeKey` of each of our tables. If one of those is found, the two disagree.
 - **What is refused:** everything in organization mode. Registering, adopting, purging, erasing, making anonymous, merging, changing, reading, mail, numbering and the sweep fail with an error that names
   the column. The hooks on users write nothing and log it. An address that was changed meanwhile still opens nothing, because tokens are checked on each use. A user that is deleted meanwhile leaves
   their id in the contact, unless a foreign key removes it.
-- **Also without data of 0.0.3,** as soon as there is a row to see it by. Such an installation would be safe until somebody adopts, but it should not work today and be refused tomorrow.
-- **If the database does not tell yet,** because no ticket or no organization with a letter in its id exists, the operation runs, and the next one looks again. Only a clear answer is remembered.
+- **Wider than what was approved, so it needs a decision (D18):** the refusal looks at the columns only, not at whether two ids really collide. **An installation with such columns is refused even if all its ids are random and it has no
+  data of 0.0.3.** A new one can file its first ticket, and is refused from the second request on. Whoever has such columns must repair them **before** upgrading. The alternative is to refuse only if colliding ids exist. But
+  the plugin cannot see ids of deleted organizations, and the next organization may bring one.
+- **If the database does not tell yet,** because no ticket or no organization with a letter in its id exists, the operation runs, and the next one looks again. Only a clear answer is remembered. With
+  numeric ids that are not `"serial"`, and columns that ignore case, it never becomes clear: each request then reads three times more, one of them up to 100 organizations.
 - **Not refused:** both columns compare the same way, or only Better Auth's ignores case. With `generateId: "serial"` nothing is checked, because the ids are numbers.
 - **Not detected:** ids that mix numbers and words, if the last 100 in order have no letter. A table of ours that is still empty, or got another collation than `helpdeskCounter`, after the check has passed. Columns that differ only in how
   they treat accents or trailing spaces. A custom repository: the contract demands exact keys. The checks of each key before a purge, described above, still apply to the others.
@@ -219,18 +222,16 @@ keys contain only the id, the two organizations then share their rows: each sees
 1. Stop everything. Back up.
 2. Give **every** text column of ours that contains the key the collation of `organization.id`: `scopeKey` in all tables, and `numberKey`, `dedupeKey` and `identityKey`. **`scopeKey` alone is not
    enough:** the unique `numberKey` would go on treating the ticket numbers of both as one, and new tickets would fail.
-3. Look for old keys that differ only in case. This is for MySQL, once the columns are changed:
+3. **Decide by the ids, not by the rows.** Were there ever two organizations, **living or deleted,** whose ids differ only in case? Better Auth's own random ids practically never do. For deleted ones, only the host's own records
+   can tell. No query can: a contact may be stored for one of them and its only tickets for the other, and then no table shows both spellings.
+4. **Certainly not:** done. Register as usual.
+5. **Yes, or not known: register those with `adopt: false`.** Their data may be mixed, and nobody can separate it automatically. Somebody who wrote to both has one contact, stored for one of them, and both used one ticket
+   counter. They start empty, and the old rows are out of reach. With `adopt: true`, new tickets can fail because their number is taken, and a contact that is stored for the other one can neither be read nor erased by the
+   one that has its ticket.
+6. **To delete the old rows,** call `purgeHelpdeskOrganization` with `previous: true` for each spelling. With foreign keys, the first can fail, because a ticket of the other one still needs its contact. **Repeat both until each has
+   answered `verified: true`.** Until the time for the retry has come, the answer is `DELETION_PENDING`.
 
-   ```sql
-   SELECT LOWER(scopeKey), COUNT(DISTINCT scopeKey) FROM helpdeskTicket
-     WHERE scopeKey LIKE 'organization:%' GROUP BY LOWER(scopeKey) HAVING COUNT(DISTINCT scopeKey) > 1;
-   ```
-
-   Repeat it for `helpdeskContact`, and compare with the organizations that exist.
-4. **None:** done. Register as usual.
-5. **Some: their data is mixed, and nobody can separate it automatically.** Somebody who wrote to both has one contact, stored for one of them, and both used one ticket counter. **Register each of them with `adopt: false`.**
-   They start empty, and the old rows are out of reach. `purgeHelpdeskOrganization` with `previous: true`, called for each spelling, deletes them for good. Tested on MySQL 8.0 with data written by 0.0.3. Do not use `adopt: true`
-   here: a contact that is stored for the other one can then be neither read nor erased by the one that has its ticket.
+Steps 2, 5 and 6 were tested on MySQL 8.0 without foreign keys, with data written by 0.0.3. Step 6 with foreign keys on PostgreSQL and SQLite, with rows made for the test.
 
 ## Purging an organization
 
@@ -495,19 +496,14 @@ another system, and the reason given, restoring backups, does not hold.
    | `DELETION_PENDING`                    | Ask again until it is a success                                           |
    | `TOO_MANY_DELETIONS` or another error | **Stop.** Solve it before letting anybody in                              |
 
-5. Organizations: ask `getHelpdeskAddress` for the id. **Compare the tenant value with your entry:**
+5. Organizations: look for the id **in Better Auth first.** If it is there, ask `getHelpdeskAddress` and **compare the tenant value with your entry:**
 
-   | Answer                                                 | What to do                                                                                                                                                    |
-   | ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-   | The same value                                         | It is the one that was deleted. Delete it in Better Auth, then purge it, and expect `verified: true`                                                          |
-   | **Another value**                                      | **A later organization with the same id. Do not delete it.** Purge with `previous: true`                                                                      |
-   | None exists                                            | Purge, and expect `verified: true`                                                                                                                            |
-   | It exists without a value, or both values are `legacy` | The backup is from before the registration, or cannot tell them apart. Somebody has to decide it from the host's records, for example by the date of creation |
-6. Check: `listHelpdeskDeletions` is empty, and each id of the list is gone.
-7. Only then start the sweep, jobs and traffic. Events that were waiting in the backup are delivered again.
-
-**Do this once, and before new data arrives.** With serial ids, a restored database gives the same ids to new contacts. Repeating an old list later
-would erase the wrong person.
+   | In Better Auth | Tenant value                                                         | What to do                                                                                                                    |
+   | -------------- | -------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+   | Not there      |                                                                      | Purge, and expect `verified: true`                                                                                            |
+   | There          | The same                                                             | It is the one that was deleted. Delete it in Better Auth, then purge it, and expect `verified: true`                          |
+   | There          | **Another**                                                          | **A later organization with the same id. Do not delete it.** Purge with `previous: true`                                      |
+   | There          | `SUBMISSION_NOT_ALLOWED`: it is not registered. Or both are `legacy` | Nothing here can tell which one it is. Somebody has to decide it from the host's records, for example by the date of creation |
 
 **What was tested:** steps 3 and 4 for one contact, on SQLite. PostgreSQL and MySQL, merges, organizations, and a backup taken during an erasure or a purge were not. That is
 [required before the release](../0.0.4-IMPLEMENTATION-PLAN.md#not-tested-yet).
