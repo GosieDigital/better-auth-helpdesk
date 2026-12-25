@@ -31,7 +31,8 @@ Access tokens end with the address they were issued for, and a ticket is only ch
     `helpdesk_access_token`, `helpdesk_contact`, `contact_id` and `user_id`. Use your own if you have changed them.
   - **Issue new tokens** to people with an account who still need one. Whoever signs in sees their tickets without a token.
   - Tokens of visitors, who have no account, are not affected.
-  - Do this once. If a process with 0.0.3 or older still runs, it can leave such tokens behind again. This version does not.
+  - Do this once. If a process with 0.0.3 or older still runs, it can leave such tokens behind again. This version does not,
+    except in one rare case without transactions, see `docs/SECURITY.md`.
 - **When you send a token, issue it first and read the contact's address after that.** Issuing takes over the account's current
   address. An address you read before may be the old one.
 

@@ -926,7 +926,10 @@ export function integrationSuite(
       async function interrupted() {
         const store = await repository();
         const steps: Partial<
-          Record<"token found" | "before contact" | "contact found" | "before write", () => unknown>
+          Record<
+            "token found" | "before contact" | "contact found" | "before write" | "before deletion",
+            () => unknown
+          >
         > = {};
         const reach = async (step: keyof typeof steps) => {
           const run = steps[step];
@@ -954,7 +957,18 @@ export function integrationSuite(
           },
           transaction: async (work) => {
             await reach("before write");
-            return store.transaction(work);
+            return store.transaction((tx) =>
+              work({
+                ...tx,
+                accessTokens: {
+                  ...tx.accessTokens,
+                  deleteByContact: async (...input) => {
+                    await reach("before deletion");
+                    return tx.accessTokens.deleteByContact(...input);
+                  },
+                },
+              }),
+            );
           },
         };
         const it = await holder({ repository: tampered, customers: { canSubmit: () => true } });
@@ -1002,6 +1016,22 @@ export function integrationSuite(
         };
         await file();
         expect([(await contact()).name, await read(next)]).toEqual(["New name", 200]);
+      });
+
+      test("stays valid for the new address when two requests take it over at once", async () => {
+        const { context, user, issue, steps, read, contact } = await interrupted();
+        // The first one holds the contact, so the second one waits, and issues its token afterwards.
+        // Without the lock, the first would delete that token and then find out that it is late.
+        const reached = Promise.withResolvers<void>();
+        const issuing = reached.promise.then(issue);
+        steps["before deletion"] = async () => {
+          reached.resolve();
+          await Promise.race([issuing, Bun.sleep(300)]);
+        };
+        const email = address();
+        await context.internalAdapter.updateUser(user.id, { email });
+        expect(steps).toEqual({});
+        expect([await read(await issuing), (await contact()).email]).toEqual([200, email]);
       });
 
       test("the contact follows an account that gets its old address back at once", async () => {

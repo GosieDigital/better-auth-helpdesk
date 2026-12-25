@@ -81,7 +81,9 @@ What an agent writes while their account is deleted may keep their id as its aut
     still stored: if the account gets its old address back, they work again.
   - **Issue a token first, then read the contact, and send the token to the address you find there.** Issuing takes over the
     account's current address. If you read the contact before that, you may send a working token to the old one.
-    If your adapter has no transactions, a token that is issued while the address changes may not work. Issue another.
+    A token that is issued while the address changes may not work, more often without transactions. Issue another.
+  - Without transactions, a token that is issued for the old address at the same moment stays valid if the process also
+    stops, or the database fails, before the tokens are deleted a second time. Revoke the ticket's tokens then.
   - No token can be issued for the contact of a deleted account (`CONTACT_NOT_FOUND`). If an agent has made sure that the
     address is still right, they can create a contact for it, merge the old one into that, and issue a token then. If the
     account was deleted by SQL and the database has no foreign keys, the contact still names it, and the merge answers

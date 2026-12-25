@@ -176,12 +176,13 @@ export function createHelpdeskService(deps: ServiceDeps) {
       const moved = current.email !== email;
       if (moved) {
         // Before the address: without transactions, a failure in between would make them valid
-        // again. And under a lock, or a token could still be issued for the old one.
+        // again. And under a lock: if somebody else is faster, their new tokens must stay.
         if (!(await tx.contacts.lock(scope, id, { version }))) return null;
         await tx.accessTokens.deleteByContact(scope, id);
       }
       const updated = await tx.contacts.update(scope, id, current, { version });
-      // Without transactions the lock holds nobody up, so one may have been stored in between.
+      // Without transactions the lock holds nobody up, so one for the old address may have been
+      // stored in between.
       if (updated && moved) await tx.accessTokens.deleteByContact(scope, id);
       return updated;
     });
