@@ -127,7 +127,8 @@ them as authors. Each is deleted before the contact is.
 An organization id is not enough. Better Auth gives random ones by default, but a host can set them, and restore or reuse them. Two organizations
 can then have the same id **and the same creation date**. No comparison of dates can tell them apart, and dates of different hosts differ anyway.
 
-**Decision: each organization gets a random value of its own, the tenant value, and it is part of every key we store.**
+**Decision: each organization gets a random value of its own, the tenant value, and it is part of every key we store.** One exception: those that
+adopt the data of 0.0.3 all have the value `legacy`. It is unique only together with the id.
 
 - **Better Auth writes it itself,** in the same `INSERT` as the organization, through its documented `additionalFields`:
 
@@ -197,19 +198,39 @@ database returned, never the one that was sent, and compare the tenant value, no
 touches only what is stored under exactly the id it was given.** Another spelling answers `success: false`. Otherwise, on a host whose `organization.id` is case-sensitive and
 whose other columns are not, purging `ACME` would have deleted the living `acme`.
 
-**One setup is not supported, and is refused as a whole (D14):** `organization.id` tells `acme` from `ACME`, a `scopeKey` column of ours does not, and there is data of 0.0.3. The old
-keys contain only the id, so the two organizations share their rows: each sees the other's, and erasing a contact of one can make a contact of the other anonymous.
+**One setup is not supported, and is refused as a whole (D14):** `organization.id` tells `acme` from `ACME`, and a `scopeKey` column of ours does not. With data of 0.0.3, whose
+keys contain only the id, the two organizations then share their rows: each sees the other's, and erasing a contact of one can make a contact of the other anonymous.
 
-- **When:** before the first operation of each process, and before anything else in it. Not in Better Auth's `init`, because the tables may not exist when it generates or migrates the
+- **When:** before the first operation of each process, and before anything else in it, also in the hooks on Better Auth's users. Not in Better Auth's `init`, because the tables may not exist when it generates or migrates the
   schema.
-- **How:** by behavior, not by the names of collations, so it works on every database. For each of our tables that has a row with an old key, it looks for that key in capitals. If the row
-  is found, the column ignores case. Then it does the same with the id of an organization that exists. If that one is **not** found, the two disagree.
-- **What is refused:** everything in organization mode. Registering, adopting, purging, erasing, making anonymous, merging, changing, reading, mail, numbering and the sweep. The error names
-  the column and what to do. Nothing is written before, and an error is not remembered, so a repaired database works without a restart.
-- **Repair:** give `scopeKey` in all helpdesk tables the collation of `organization.id`. The rows of both have kept their exact spelling, so this alone separates them.
-- **Not refused:** both columns compare the same way, only Better Auth's ignores case, or no data of 0.0.3 exists. New keys contain the tenant value and cannot meet.
-- **Not detected:** ids that mix numbers and words, if the last 100 in order are all numbers. Columns that differ only in how they treat accents or trailing spaces. A custom repository: the
-  contract demands exact keys. The checks of each key before a purge, described above, still apply to the first two.
+- **How:** by behavior, not by the names of collations, so it works on every database. It takes the id of an organization that exists, changes one ASCII letter to the other case, and looks for that. If the same
+  organization is found, the column ignores case, and nothing can go wrong. If not, it does the same with a stored `scopeKey` of each of our tables. If one of those is found, the two disagree.
+- **What is refused:** everything in organization mode. Registering, adopting, purging, erasing, making anonymous, merging, changing, reading, mail, numbering and the sweep fail with an error that names
+  the column. The hooks on users write nothing and log it. An address that was changed meanwhile still opens nothing, because tokens are checked on each use. A user that is deleted meanwhile leaves
+  their id in the contact, unless a foreign key removes it.
+- **Also without data of 0.0.3,** as soon as there is a row to see it by. Such an installation would be safe until somebody adopts, but it should not work today and be refused tomorrow.
+- **If the database does not tell yet,** because no ticket or no organization with a letter in its id exists, the operation runs, and the next one looks again. Only a clear answer is remembered.
+- **Not refused:** both columns compare the same way, or only Better Auth's ignores case. With `generateId: "serial"` nothing is checked, because the ids are numbers.
+- **Not detected:** ids that mix numbers and words, if the last 100 in order have no letter. A table of ours that is still empty, or got another collation than `helpdeskCounter`, after the check has passed. Columns that differ only in how
+  they treat accents or trailing spaces. A custom repository: the contract demands exact keys. The checks of each key before a purge, described above, still apply to the others.
+
+**Repair.** There is no automatic one, and the plugin changes no collation.
+
+1. Stop everything. Back up.
+2. Give **every** text column of ours that contains the key the collation of `organization.id`: `scopeKey` in all tables, and `numberKey`, `dedupeKey` and `identityKey`. **`scopeKey` alone is not
+   enough:** the unique `numberKey` would go on treating the ticket numbers of both as one, and new tickets would fail.
+3. Look for old keys that differ only in case. This is for MySQL, once the columns are changed:
+
+   ```sql
+   SELECT LOWER(scopeKey), COUNT(DISTINCT scopeKey) FROM helpdeskTicket
+     WHERE scopeKey LIKE 'organization:%' GROUP BY LOWER(scopeKey) HAVING COUNT(DISTINCT scopeKey) > 1;
+   ```
+
+   Repeat it for `helpdeskContact`, and compare with the organizations that exist.
+4. **None:** done. Register as usual.
+5. **Some: their data is mixed, and nobody can separate it automatically.** Somebody who wrote to both has one contact, stored for one of them, and both used one ticket counter. **Register each of them with `adopt: false`.**
+   They start empty, and the old rows are out of reach. `purgeHelpdeskOrganization` with `previous: true`, called for each spelling, deletes them for good. Tested on MySQL 8.0 with data written by 0.0.3. Do not use `adopt: true`
+   here: a contact that is stored for the other one can then be neither read nor erased by the one that has its ticket.
 
 ## Purging an organization
 
@@ -266,17 +287,18 @@ replaced after any check. So the name itself has to be different.
 - **The event has no `scope` here.** There is nothing in it that a channel could be named after by the id alone.
 - **A provider with the old `publish(event)` is refused when the plugin starts.** Its code names channels after the id, and would go on doing so silently.
 - **Subscribers get the name from `getHelpdeskAgent`** (`GET /helpdesk/agent/me`), in the same answer that proves that they are agents of exactly this organization. A host that authorizes
-  subscriptions compares the wanted channel with it. A prefix or suffix is fine, for example one for each ticket.
+  subscriptions compares the **whole** name with it. "Starts with" is not enough: `legacy:acme` is also the start of `legacy:acme2`. Who needs more channels, for example one for each ticket, puts the addition in front,
+  such as `ticket-<ticket id>-<channel>`, and compares all of it.
 - **The two reads before publishing are gone.** They only made the moment shorter. Events of an organization that was deleted, or is not registered yet, are now published to its own channel, where at
-  most its former agents still listen. Events contain ids and no text.
+  most its former agents still listen. Before, those of an unregistered one waited for its registration. Now their push is lost, the after hook still gets them. Events contain ids and no text.
 - **What a host can still do wrong:** publish from an `after…` hook, which gets the whole `scope`, and use only `scope.id`. The documentation says to use `scope.tenant` too.
 
 ### Mail that was under way
 
 A mail names an organization when it is sent, and arrives later: delayed, retried by the server, or replayed. **So its address must contain the tenant value, from the moment the address is given out.**
 
-- **`getHelpdeskAddress({ organizationId })`,** on the server, returns `{ organizationId, tenant }`. The host keeps both with whatever receives mail: in the address (`support+<tenant>@…`), in the
-  webhook's URL, or in its own table of mailboxes. A reply address made in a hook takes both from `event.scope`.
+- **`getHelpdeskAddress({ organizationId })`,** on the server, returns `{ organizationId, tenant }`. The host keeps both with whatever receives mail: in the webhook's URL, in its own table of mailboxes, or
+  in the address itself. **Always both:** all adopted organizations have the tenant value `legacy`, so it alone does not say which one is meant. A reply address made in a hook takes both from `event.scope`.
 - **`ingestHelpdeskTicket` and `ingestHelpdeskMessage` require `tenant` with organizations.** Missing, old or wrong: `ORGANIZATION_MISMATCH` (409), before anything is read or stored. It never
   falls back to the organization that has the id now.
 - **The host must not look the value up when the mail arrives.** That would give every late mail to the present organization, which is what this prevents. The plugin cannot notice it.
@@ -444,13 +466,14 @@ another system, and the reason given, restoring backups, does not hold.
 | During the erasure                 | Closed and invisible, as at that moment                | Nothing. The sweep finishes it, with an event                              |
 | After it                           | Erased                                                 | Nothing                                                                    |
 | Before an organization was deleted | The organization and its helpdesk are back             | Delete it again in Better Auth, then purge                                 |
+| During a purge                     | The organization is gone, its rest closed              | Nothing. The sweep finishes it. If the id is in use again, the same        |
 | Before the migration to 0.0.4      | Organizations have no tenant value                     | Migrate, register each one that exists, then as above                      |
 
 ### Runbook: a backup that is older than an erasure
 
 **Before anything happens: keep the list.** In another database or system, with its own backup.
 
-1. **Before** each erasure or purge, write down: tenant, contact id or organization id, kind (`erase`, `anonymize` or `purge`), time.
+1. **Before** each erasure or purge, write down: organization id **and tenant value** (`getHelpdeskAddress`, before the organization is deleted), contact id, kind (`erase`, `anonymize` or `purge`), time.
 2. Mark it as done on success, `completed` or `contact.deleted` (which names the `mode`). A job repeats what is not done.
 3. **Write down merges too,** from `contact.merged`. A backup can be older than the merge. Then the two are separate contacts again, and erasing
    one leaves the other.
@@ -472,14 +495,21 @@ another system, and the reason given, restoring backups, does not hold.
    | `DELETION_PENDING`                    | Ask again until it is a success                                           |
    | `TOO_MANY_DELETIONS` or another error | **Stop.** Solve it before letting anybody in                              |
 
-5. Organizations: if it exists again, delete it in Better Auth. Then purge it, and expect `verified: true`.
+5. Organizations: ask `getHelpdeskAddress` for the id. **Compare the tenant value with your entry:**
+
+   | Answer                                                 | What to do                                                                                                                                                    |
+   | ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+   | The same value                                         | It is the one that was deleted. Delete it in Better Auth, then purge it, and expect `verified: true`                                                          |
+   | **Another value**                                      | **A later organization with the same id. Do not delete it.** Purge with `previous: true`                                                                      |
+   | None exists                                            | Purge, and expect `verified: true`                                                                                                                            |
+   | It exists without a value, or both values are `legacy` | The backup is from before the registration, or cannot tell them apart. Somebody has to decide it from the host's records, for example by the date of creation |
 6. Check: `listHelpdeskDeletions` is empty, and each id of the list is gone.
 7. Only then start the sweep, jobs and traffic. Events that were waiting in the backup are delivered again.
 
 **Do this once, and before new data arrives.** With serial ids, a restored database gives the same ids to new contacts. Repeating an old list later
 would erase the wrong person.
 
-**What was tested:** steps 3 and 4 for one contact, on SQLite. PostgreSQL and MySQL, merges and organizations were not. That is
+**What was tested:** steps 3 and 4 for one contact, on SQLite. PostgreSQL and MySQL, merges, organizations, and a backup taken during an erasure or a purge were not. That is
 [required before the release](../0.0.4-IMPLEMENTATION-PLAN.md#not-tested-yet).
 
 ## Privacy while a deletion is unfinished
@@ -552,7 +582,7 @@ The same answer for an id under which nothing is known means just that. Check th
   `previous` takes that for an earlier organization's and deletes it, and 0.0.3 can still write after a successful purge.
 - **Do not restore an organization while it is being purged.** If its row returns with its tenant value between the purge's check and its lock, its data is deleted.
 - **A visitor's form names only an id,** see [above](#mail-that-was-under-way) (D17).
-- **SQL that moves a ticket to another team without raising its `version`** is not noticed by a change that is under way at that moment. Open (D16), see
+- **SQL that changes a ticket must raise its `version`,** or `expectedVersion` does not notice it. Who may see the ticket is checked independently of that (D16, proposed), see
   [HD-16](../audits/0.0.4-audit.md#hd-16).
 - **`adopt: false` that arrives late** can register the next organization as new, which can then not adopt any more. Nothing is lost, but its old data stays out of reach.
 - **Several registrations of one organization at once:** all but one can get `ORGANIZATION_REQUIRED`. Ask again.
