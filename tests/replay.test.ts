@@ -7,6 +7,8 @@ import { codeOf, createAuth, repositoryOf, signUp, type TestUser } from "./harne
 async function desk(role: string) {
   const roles = new Map<string, string>();
   let beforeLook: (() => Promise<unknown>) | null = null;
+  let afterLook: (() => Promise<unknown>) | null = null;
+  let loseAnswer: (() => Promise<unknown>) | null = null;
   const database = new Database(":memory:");
   const options = {
     roles: {
@@ -25,8 +27,20 @@ async function desk(role: string) {
         const run = beforeLook;
         beforeLook = null;
         await run?.();
-        return own.tickets.findByDedupeKey(...input);
+        const found = await own.tickets.findByDedupeKey(...input);
+        const next = afterLook;
+        afterLook = null;
+        await next?.();
+        return found;
       },
+    },
+    transaction: async (work) => {
+      const run = loseAnswer;
+      loseAnswer = null;
+      await run?.();
+      const result = await own.transaction(work);
+      if (run) throw new Error("connection lost");
+      return result;
     },
   };
   const auth = await createAuth({ ...options, repository }, { database });
@@ -67,6 +81,16 @@ async function desk(role: string) {
     beforeLook: (run: () => Promise<unknown>) => {
       beforeLook = run;
     },
+    /** Once, right after the next request has looked for its key. */
+    afterLook: (run: () => Promise<unknown>) => {
+      afterLook = run;
+    },
+    /** Runs this, and then stores what the next request writes, but reports an error. */
+    loseAnswer: (run: () => Promise<unknown>) => {
+      loseAnswer = run;
+    },
+    authors: () =>
+      database.query("SELECT authorUserId FROM helpdeskMessage WHERE authorType = 'agent'").all(),
   };
 }
 type Desk = Awaited<ReturnType<typeof desk>>;
@@ -164,4 +188,23 @@ describe("access ends while the repeated request is running", () => {
     expect((await answer).ticket.subject).toBe("Changed later");
     unchanged();
   });
+});
+
+test("a request that lost against another one with its key looks for the account again", async () => {
+  const d = await desk("admin");
+  d.afterLook(async () => {
+    await d.file();
+    await d.drop();
+  });
+  expect(await codeOf(d.file())).toBe("HELPDESK_UNAUTHORIZED");
+  expect(d.stored()).toEqual([2, 2]);
+});
+
+test("the id of a deleted author goes although the answer to the commit was lost", async () => {
+  const d = await desk("admin");
+  // `bun:sqlite` enforces no foreign keys, so the database takes the id.
+  d.loseAnswer(() => d.drop());
+  expect(await codeOf(d.file())).toBe("HELPDESK_UNAUTHORIZED");
+  expect(d.stored()).toEqual([2, 2]);
+  expect(d.authors()).toEqual([{ authorUserId: null }]);
 });

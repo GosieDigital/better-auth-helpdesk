@@ -98,7 +98,7 @@ ticket locks its contact and then the counter, so tickets of one scope are store
 erasing lock the contact first, which is what keeps a ticket from being filed for a contact that is on its way out.
 
 If the database still reports a deadlock, the transaction runs again, up to five times. That is why before hooks run
-outside of it.
+outside of it. `forgetUser` has no transaction, so there each write of up to 100 rows runs again by itself.
 
 What must still be true once a lock is held is part of the lock's `where`: the `version` of both contacts for a merge, and
 the `identityKey` of a visitor's contact for a ticket and its token. The row that comes back is not compared. In MySQL's
@@ -112,7 +112,8 @@ Both are about MySQL and its default isolation, `REPEATABLE READ`. The code is t
 
 - **Look first, then write by id.** A write that finds its rows by an index also locks the gaps next to them, and new rows
   that belong there wait: a new contact, or any ticket that is assigned to nobody. So deletions, merges and
-  `forgetUser` read at most 100 ids at a time, and then write `scopeKey` and `id IN (…)`. The tenant stays in both.
+  `forgetUser` read at most 100 ids at a time, and then write `scopeKey` and `id IN (…)`. The tenant stays in both. Only
+  `forgetUser` names the user instead, because it is about one account in all tenants.
 - **Take every lock before the first read.** The first plain read of a transaction decides what all later ones see, also
   after waiting for somebody else. What was committed during the wait would be missed and left behind. So a merge locks
   with `contacts.hold`, which reads nothing, and an erasure gets the ids of the tickets from outside of its transaction. If

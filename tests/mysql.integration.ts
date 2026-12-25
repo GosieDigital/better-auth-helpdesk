@@ -1,6 +1,7 @@
 import { afterAll, expect, test } from "bun:test";
 import { getMigrations } from "better-auth/db/migration";
 import { createPool } from "mysql2/promise";
+import { deadlockTest } from "./deadlock.js";
 import { deletedUsersTest, type Sql } from "./deleted-users.js";
 import { integrationOptions, organizationOptions } from "./integration-options.js";
 import { integrationSuite } from "./integration-suite.js";
@@ -35,6 +36,8 @@ for (const generateId of [undefined, "serial"] as const) {
   const query = async (text: string) =>
     (await holder.query(text))[0] as unknown as Record<string, unknown>[];
   waitsTest(`MySQL, ${generateId ?? "default"} ids`, { holder, others, query }, generateId);
+  // Ascending ids of messages follow those of tickets, so there is nothing to collide.
+  if (!generateId) deadlockTest("MySQL", holder);
 }
 
 // A database of its own: it looks for deleted users everywhere, and adds foreign keys.

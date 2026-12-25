@@ -24,17 +24,23 @@ const BATCH = 100;
 export function createBetterAuthRepository(adapter: DBAdapter): HelpdeskRepository {
   // The adapter factory stores `false` here when `transaction()` only runs sequentially.
   const transactions = typeof adapter.options?.adapterConfig.transaction === "function";
-  return build(adapter, transactions, async (work) => {
-    for (let tries = 1; ; tries++) {
-      try {
-        return await adapter.transaction((trx) => work(build(trx, transactions, null)));
-      } catch (error) {
-        // Without a rollback, running it again would repeat what it already wrote.
-        if (!transactions || tries === 5 || !isDeadlock(error)) throw error;
-        await new Promise((resolve) => setTimeout(resolve, Math.random() * 20 * tries));
-      }
-    }
+  return build(adapter, transactions, (work) => {
+    const run = () => adapter.transaction((trx) => work(build(trx, transactions, null)));
+    // Without a rollback, running it again would repeat what it already wrote.
+    return transactions ? againAfterDeadlock(run) : run();
   });
+}
+
+/** Up to five times in all. Only for what can be repeated as a whole. */
+async function againAfterDeadlock<T>(run: () => Promise<T>): Promise<T> {
+  for (let tries = 1; ; tries++) {
+    try {
+      return await run();
+    } catch (error) {
+      if (tries === 5 || !isDeadlock(error)) throw error;
+      await new Promise((resolve) => setTimeout(resolve, Math.random() * 20 * tries));
+    }
+  }
 }
 
 type RunTransaction = <T>(work: (repository: HelpdeskRepository) => Promise<T>) => Promise<T>;
@@ -513,13 +519,16 @@ function build(
         [MODELS.ticket, "assigneeId"],
         [MODELS.message, "authorUserId"],
       ] as const) {
-        await eachIds(model, [is(field, userId)], (ids) =>
-          db.updateMany({
-            model,
-            where: [isIn("id", ids), is(field, userId)],
-            update: { [field]: null },
-          }),
-        );
+        await eachIds(model, [is(field, userId)], (ids) => {
+          const write = () =>
+            db.updateMany({
+              model,
+              where: [isIn("id", ids), is(field, userId)],
+              update: { [field]: null },
+            });
+          // An erasure locks messages in another order. In a transaction, all of it has to run again.
+          return runTransaction ? againAfterDeadlock(write) : write();
+        });
       }
     },
   };

@@ -170,3 +170,85 @@ describe("transaction capability", () => {
     expect(createBetterAuthRepository(adapter).capabilities.transactions).toBe(true);
   });
 });
+
+describe("forgetting a user", () => {
+  const scope: HelpdeskScope = { type: "instance", id: "default" };
+  /** A ticket of theirs, and an adapter that calls this before each write. */
+  async function desk(beforeWrite: (model: string) => unknown) {
+    const adapter = await adapterOf(await createAuth());
+    const watched = <T extends object>(db: T): T =>
+      new Proxy(db, {
+        get(target, method) {
+          // biome-ignore lint/suspicious/noExplicitAny: any method of the adapter
+          const own = (target as any)[method];
+          if (method === "transaction") {
+            return (work: (trx: object) => unknown) => own((trx: object) => work(watched(trx)));
+          }
+          if (method !== "updateMany") return own;
+          return async (input: { model: string }) => {
+            await beforeWrite(input.model);
+            return own(input);
+          };
+        },
+      });
+    const { id } = await adapter.create<{ id: string }>({
+      model: "helpdeskTicket",
+      data: {
+        scopeKey: "instance:default",
+        contactId: "c1",
+        subject: "S",
+        status: "open",
+        priority: "normal",
+        assigneeId: "gone",
+        version: 1,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        dedupeKey: "k",
+      },
+    });
+    const store = createBetterAuthRepository(watched(adapter));
+    const assignee = async () => (await store.tickets.findById(scope, id))?.assigneeId;
+    return { adapter, store, assignee };
+  }
+  const deadlock = () => Object.assign(new Error("Deadlock found"), { code: "ER_LOCK_DEADLOCK" });
+
+  test("leaves a ticket alone that somebody gave to another user meanwhile", async () => {
+    const { adapter, store, assignee } = await desk(() =>
+      adapter.update({
+        model: "helpdeskTicket",
+        where: [{ field: "contactId", value: "c1" }],
+        update: { assigneeId: "alive" },
+      }),
+    );
+    await store.forgetUser("gone");
+    expect(await assignee()).toBe("alive");
+  });
+
+  test("writes again after a deadlock, and gives up after five", async () => {
+    let [left, writes] = [4, 0];
+    const { store, assignee } = await desk(() => {
+      writes++;
+      if (left-- > 0) throw deadlock();
+    });
+    await store.forgetUser("gone");
+    expect([await assignee(), writes]).toEqual([null, 5]);
+
+    const never = await desk(() => {
+      throw deadlock();
+    });
+    await expect(never.store.forgetUser("gone")).rejects.toThrow("Deadlock found");
+  });
+
+  test("in a transaction, a deadlock runs all of it again", async () => {
+    let left = 1;
+    const { store, assignee } = await desk(() => {
+      if (left-- > 0) throw deadlock();
+    });
+    let runs = 0;
+    await store.transaction((tx) => {
+      runs++;
+      return tx.forgetUser("gone");
+    });
+    expect([await assignee(), runs]).toEqual([null, 2]);
+  });
+});

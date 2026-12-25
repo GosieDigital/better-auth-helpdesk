@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test";
 import { createAuth, repositoryOf, signUp } from "./harness.js";
 
+// Without `hold`, this is our own repository with parts missing, and shows how it is called. It is
+// no model for MySQL: a repository without it must write by contact, as legacy-repository.ts does.
 for (const hold of [true, false]) {
   test(`merges and erases with a repository whose methods use this, hold: ${hold}`, async () => {
     const options = { agents: { resolveRoles: () => "admin" as const } };
