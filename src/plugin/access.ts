@@ -131,29 +131,44 @@ async function userContact(
   scope: HelpdeskScope,
   user: HelpdeskUser,
 ): Promise<Contact> {
-  for (let tries = 1; ; tries++) {
-    const { contact } = await repository.contacts.findOrCreate(scope, {
+  // Again, because `canSubmit` may have been slow.
+  const readAccount = async () => {
+    const account = await findUser(user.id);
+    if (account) return account;
+    // Its deletion may have come before the contact, which nobody could merge or change then.
+    await repository.transaction((tx) => tx.forgetUser(user.id));
+    throw new HelpdeskError("HELPDESK_UNAUTHORIZED");
+  };
+  const find = async () => {
+    const input = {
       ...profileOf(user),
       identityKey: userIdentityKey(user.id),
       userId: user.id,
       createdAt: new Date(),
-    });
-    // Again, because `canSubmit` may have been slow. And after the contact: if the account changes
-    // from here on, the contact does too, and its version refuses what we have read.
-    const account = await findUser(user.id);
-    if (!account) throw new HelpdeskError("HELPDESK_UNAUTHORIZED");
-    const current = profileOf(account);
+    };
+    try {
+      return (await repository.contacts.findOrCreate(scope, input)).contact;
+    } catch (error) {
+      // A foreign key refuses the contact of a deleted account.
+      await readAccount();
+      throw error;
+    }
+  };
+  let contact = await find();
+  for (let tries = 1; ; tries++) {
+    // After the contact: if somebody updates the contact from here on, its version refuses what we
+    // have read. And after our own write, because the account may have changed back before it.
+    const current = profileOf(await readAccount());
     if (
-      contact.email === current.email &&
-      contact.emailVerified === current.emailVerified &&
-      contact.name === current.name
+      // It keeps changing. The ticket is theirs in any case, and tokens are checked when used.
+      tries === 5 ||
+      (contact.email === current.email &&
+        contact.emailVerified === current.emailVerified &&
+        contact.name === current.name)
     ) {
       return contact;
     }
-    const updated = await service.followAccount(scope, contact, current);
-    if (updated) return updated;
-    // It keeps changing. The ticket is theirs in any case, and tokens are checked when used.
-    if (tries === 5) return contact;
+    contact = (await service.followAccount(scope, contact, current)) ?? (await find());
   }
 }
 

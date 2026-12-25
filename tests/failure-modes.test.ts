@@ -399,27 +399,36 @@ test("an outdated look at a contact does not delete the token somebody else has 
   expect((await auth.api.getHelpdeskCustomerTicket({ query, headers })).id).toBe(ticket.id);
 });
 
-test("nobody can file a ticket for an account that is deleted while `canSubmit` runs", async () => {
-  let meanwhile: (() => Promise<unknown>) | undefined;
-  const auth = await createAuth({
-    customers: {
-      canSubmit: async () => {
-        await meanwhile?.();
-        return true;
-      },
-    },
-  });
-  const user = await signUp(auth);
-  const file = () =>
-    auth.api.createHelpdeskCustomerTicket({
-      body: { subject: "S", body: "B" },
-      headers: user.headers,
+for (const foreignKeys of ["ON", "OFF"]) {
+  for (const known of [true, false]) {
+    test(`an account that is deleted while \`canSubmit\` runs files nothing: ${known ? "known" : "new"} contact, foreign keys ${foreignKeys}`, async () => {
+      let meanwhile: (() => Promise<unknown>) | undefined;
+      const { auth, database } = await tampered((repository) => repository, {
+        customers: {
+          canSubmit: async () => {
+            await meanwhile?.();
+            return true;
+          },
+        },
+      });
+      database.run(`PRAGMA foreign_keys = ${foreignKeys}`);
+      const user = await signUp(auth);
+      const file = () =>
+        auth.api.createHelpdeskCustomerTicket({
+          body: { subject: "S", body: "B" },
+          headers: user.headers,
+        });
+      if (known) await file();
+      const { internalAdapter } = await auth.$context;
+      meanwhile = () => internalAdapter.deleteUser(user.id);
+      expect(await codeOf(file)).toBe("HELPDESK_UNAUTHORIZED");
+      const count = (sql: string) => database.query(`SELECT count(*) AS n FROM ${sql}`).get();
+      expect(count("helpdeskTicket")).toEqual({ n: known ? 1 : 0 });
+      // Or nobody could merge or change the contact any more.
+      expect(count("helpdeskContact WHERE userId IS NOT NULL")).toEqual({ n: 0 });
     });
-  await file();
-  const { internalAdapter } = await auth.$context;
-  meanwhile = () => internalAdapter.deleteUser(user.id);
-  expect(await codeOf(file)).toBe("HELPDESK_UNAUTHORIZED");
-});
+  }
+}
 
 test("updating a user that does not exist is no error because of the helpdesk", async () => {
   // Better Auth 1.7.21 runs the hook all the same, with null.

@@ -149,6 +149,9 @@ export function createHelpdeskService(deps: ServiceDeps) {
     const contact = await repository.contacts.findById(scope, contactId);
     if (!contact || contact.deletedAt) return null;
     if ((await currentAddress(scope, contact))?.email !== contact.email) return null;
+    // The contact may have got its new address since we found the token, and then the two agree.
+    // Whoever changes the address deletes the tokens first, so one that is still there is right.
+    if (!(await repository.accessTokens.findByHash(tokenHash))) return null;
     return { scope, actor: { type: "customer", contactId, ticketId }, tokenHash };
   }
 
@@ -187,9 +190,11 @@ export function createHelpdeskService(deps: ServiceDeps) {
       if (!current) return false;
       const { email, emailVerified } = current;
       if (email === latest.email) return true;
-      if (await followAccount(scope, latest, { email, emailVerified })) return true;
-      // Somebody else changed the contact, perhaps to an address that is old by now as well.
-      latest = await repository.contacts.findById(scope, contact.id);
+      // Then compare again: the account may have changed back before we wrote, or somebody else
+      // changed the contact, perhaps to an address that is old by now as well.
+      latest =
+        (await followAccount(scope, latest, { email, emailVerified })) ??
+        (await repository.contacts.findById(scope, contact.id));
     }
     return false;
   }

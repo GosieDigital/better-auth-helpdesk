@@ -922,6 +922,103 @@ export function integrationSuite(
         ]);
       });
 
+      /** Something that happens once, at an exact moment of a request that is under way. */
+      async function interrupted() {
+        const store = await repository();
+        const steps: Partial<
+          Record<"token found" | "before contact" | "contact found" | "before write", () => unknown>
+        > = {};
+        const reach = async (step: keyof typeof steps) => {
+          const run = steps[step];
+          delete steps[step];
+          await run?.();
+        };
+        const tampered: HelpdeskRepository = {
+          ...store,
+          accessTokens: {
+            ...store.accessTokens,
+            findByHash: async (hash) => {
+              const found = await store.accessTokens.findByHash(hash);
+              await reach("token found");
+              return found;
+            },
+          },
+          contacts: {
+            ...store.contacts,
+            findOrCreate: async (...input) => {
+              await reach("before contact");
+              const found = await store.contacts.findOrCreate(...input);
+              await reach("contact found");
+              return found;
+            },
+          },
+          transaction: async (work) => {
+            await reach("before write");
+            return store.transaction(work);
+          },
+        };
+        const it = await holder({ repository: tampered, customers: { canSubmit: () => true } });
+        const file = () =>
+          it.auth.api.createHelpdeskCustomerTicket({
+            body: { subject: "Next", body: "B" },
+            headers: it.user.headers,
+          });
+        return { ...it, steps, file };
+      }
+
+      test("opens nothing while a new ticket takes over an address that changed long ago", async () => {
+        const { directly, steps, file, read } = await interrupted();
+        await directly(address());
+        expect(await read()).toBe(401);
+        steps["token found"] = file;
+        expect(await read()).toBe(401);
+        expect(steps).toEqual({});
+      });
+
+      test("stays valid whenever the address changes while a ticket is filed", async () => {
+        const { context, user, issue, steps, file, read, contact } = await interrupted();
+        for (const step of ["before contact", "contact found"] as const) {
+          const email = address();
+          let next = "";
+          steps[step] = async () => {
+            await context.internalAdapter.updateUser(user.id, { email });
+            next = await issue();
+          };
+          await file();
+          expect([step, (await contact()).email, await read(next)]).toEqual([step, email, 200]);
+        }
+      });
+
+      test("does not keep a ticket from taking over the name when it is issued meanwhile", async () => {
+        const { adapter, user, issue, steps, file, read, contact } = await interrupted();
+        await adapter.update({
+          model: "user",
+          where: [{ field: "id", value: user.id }],
+          update: { email: address(), name: "New name" },
+        });
+        let next = "";
+        steps["contact found"] = async () => {
+          next = await issue();
+        };
+        await file();
+        expect([(await contact()).name, await read(next)]).toEqual(["New name", 200]);
+      });
+
+      test("the contact follows an account that gets its old address back at once", async () => {
+        const { context, directly, user, steps, file, contact } = await interrupted();
+        const { email } = await contact();
+        const back = () => context.internalAdapter.updateUser(user.id, { email });
+        steps["before write"] = back;
+        await context.internalAdapter.updateUser(user.id, { email: address() });
+        expect((await contact()).email).toBe(email);
+
+        await directly(address());
+        steps["before write"] = back;
+        await file();
+        expect((await contact()).email).toBe(email);
+        expect(steps).toEqual({});
+      });
+
       test("does not get the first answer to a repeated message once it has ended", async () => {
         let meanwhile: (() => Promise<unknown>) | undefined;
         const { auth, context, user, token, conversationId } = await holder({
