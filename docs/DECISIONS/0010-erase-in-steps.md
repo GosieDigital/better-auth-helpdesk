@@ -179,13 +179,14 @@ whether such an organization is the one that stored data under this id before. *
 
 **Which one is right,** per organization. The host has to know it from its own records, for example a log of deleted organizations or its billing:
 
-| What the host knows                                                                                      | Call                                                                                                                              |
-| -------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| The id has belonged to this organization only, since the helpdesk was first used                         | `adopt: true`                                                                                                                     |
-| Another organization had this id before, and its helpdesk was purged under 0.0.3 before this one existed | `adopt: true`, unless 0.0.3 reported an error or requests were still running during that purge (HD-01)                            |
-| Another organization had this id before, and was not purged, or that is not certain                      | **`adopt: false`. Adopting is unsafe:** it shows its tickets, contacts and messages to this one                                   |
-| This organization was created after the upgrade, by SQL or an import                                     | **`adopt: false`**                                                                                                                |
-| The host cannot tell                                                                                     | **`adopt: false`.** The old rows stay stored and out of reach. Somebody can look at them with SQL. Adopting later is not possible |
+| What the host knows                                                                                                     | Call                                                                                                                              |
+| ----------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| The id has belonged to this organization only, since the helpdesk was first used                                        | `adopt: true`                                                                                                                     |
+| Another organization had this id before, and its helpdesk was purged under 0.0.3 before this one existed                | `adopt: true`, unless 0.0.3 reported an error or requests were still running during that purge (HD-01)                            |
+| Another organization had this id before, and was not purged, or that is not certain                                     | **`adopt: false`. Adopting is unsafe:** it shows its tickets, contacts and messages to this one                                   |
+| Another one had, or has, an id that differs only in case, and the columns [had to be repaired](#repair-of-such-columns) | **`adopt: false`**                                                                                                                |
+| This organization was created after the upgrade, by SQL or an import                                                    | **`adopt: false`**                                                                                                                |
+| The host cannot tell                                                                                                    | **`adopt: false`.** The old rows stay stored and out of reach. Somebody can look at them with SQL. Adopting later is not possible |
 
 Better Auth creates random ids unless the host sets them. Who has never set, imported or restored an organization's id, and does not use serial ids that a database
 can give out again, is in the first row.
@@ -211,8 +212,8 @@ bring a collision. Whoever has such columns must [repair them](#repair-of-such-c
 | `organizationId` in `helpdeskCounter`                                                                                                                                        | `organization.id` | **Not checked.** The repair includes it. A purge searches by it and then compares each key exactly, so another collation only makes it look at more rows               |
 | `organizationId` in Better Auth's `member`, `team` and `invitation`                                                                                                          |                   | **Not checked.** Better Auth itself depends on it, and its foreign keys demand the same collation on MySQL                                                             |
 
-- **How:** by behavior, not by the names of collations. It takes the id of an organization that exists, changes one ASCII letter to the other case (`i` only if there is no other, because Turkish collations treat it
-  differently), and looks for that. If the same organization is found, the column ignores case, and so nothing can go wrong. If not, it does the same with a stored `scopeKey` of each of our tables. If one of those is
+- **How:** by behavior, not by the names of collations. It takes the id of an organization that exists, changes one letter to the other case, and looks for that. It prefers ASCII letters, and takes `i` only if there is no other ASCII letter, because
+  databases disagree about the rest. An id such as `жук` is therefore judged by its own letters only if no other organization among those looked at has an ASCII letter. If the same organization is found, the column ignores case, and so nothing can go wrong. If not, it does the same with a stored `scopeKey` of each of our tables. If one of those is
   found, the two disagree.
 - **When, 1: in front of every operation,** and of the hooks on Better Auth's users, until the answer is clear. Not in Better Auth's `init`, because the tables may not exist when it generates or migrates the schema.
 - **When, 2: with the id of each organization that a request is about,** as soon as it is known to exist, unless the answer is clear already. So the answer about it never depends on what other organizations are called.
@@ -224,12 +225,12 @@ bring a collision. Whoever has such columns must [repair them](#repair-of-such-c
 
 **If the database cannot tell:**
 
-| Situation                                                           | What happens                                                                                                                                                                                                                                                                                            |
-| ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| None of our tables has a row                                        | The operation runs, there is nothing that it could harm. Almost always it writes the counter first. If the counter's column ignores case, **even this first ticket or registration is refused,** and only an empty counter stays                                                                        |
-| Only the column of a table without rows is wrong                    | The operation runs, also an erasure while `helpdeskDeletion` is empty: it uses the exact id and touches nothing of another organization. With the first row, everything is refused, and **an erasure that is not finished then waits for the repair.** So the repair must include all tables, see below |
-| Our columns ignore case, and no organization has a letter in its id | Organizations with numbers as ids work, because their keys have no case. **A purge of an id with a letter is refused:** "organization.id may not". It can be repeated as soon as any organization with a letter in its id exists                                                                        |
-| The sweep, in that same situation                                   | It continues deletions that were recorded. Each was checked before it was recorded                                                                                                                                                                                                                      |
+| Situation                                                           | What happens                                                                                                                                                                                                                                                                                                                                                |
+| ------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| None of our tables has a row                                        | The operation runs, there is nothing that it could harm. Almost always it writes the counter first. If the counter's column ignores case, **even this first ticket or registration is refused,** and only an empty counter stays                                                                                                                            |
+| Only the column of a table without rows is wrong                    | The operation runs, also an erasure while `helpdeskDeletion` is empty: it uses the exact id and touches nothing of another organization. With the first row, everything that destroys is refused, after a restart everything else, too, and **an erasure that is not finished then waits for the repair.** So the repair must include all tables, see below |
+| Our columns ignore case, and no organization has a letter in its id | Organizations with numbers as ids work, because their keys have no case. **A purge of an id with a letter is refused:** "organization.id may not". It can be repeated as soon as any organization with a letter in its id exists                                                                                                                            |
+| The sweep, in that same situation                                   | It continues deletions that were recorded. Each was checked before it was recorded                                                                                                                                                                                                                                                                          |
 
 The third row also concerns a healthy MySQL host: **if its last organization is deleted, a process that did not look before refuses the purge until there is another organization.** Each process looks for itself, so this concerns restarts, serverless functions and jobs of their own. The answer is an error (HTTP 500) with that text and without a code. Refusing it is the price for never destroying on a guess. Better Auth's random ids have letters.
 
@@ -237,7 +238,9 @@ The third row also concerns a healthy MySQL host: **if its last organization is 
 
 - **Not refused:** both columns compare the same way, or only Better Auth's ignores case. With `generateId: "serial"` nothing is checked, because the ids are numbers.
 - **Not detected:** the columns above that are marked so. A table that was empty at the check, for reading and writing, until something is destroyed or the process starts again. Columns that differ only in how they treat accents or trailing spaces.
-  **A custom repository:** the contract demands exact keys, and the plugin cannot look into its tables. The checks of each key before a purge, described above, still apply to all of these.
+  Two columns that both ignore the case of ASCII letters, of which only ours ignores that of others.
+- **Refused although it would be safe:** columns that both ignore the case of ASCII only (`NOCASE` in SQLite, set by hand) while no organization has an ASCII letter in its id.
+- **A custom repository is not looked at:** the contract demands exact keys, and the plugin cannot look into its tables. The checks of each key before a purge, described above, still apply.
 
 #### Repair of such columns
 
@@ -248,7 +251,7 @@ SELECT COLLATION_NAME FROM information_schema.COLUMNS
 WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'organization' AND COLUMN_NAME = 'id';
 ```
 
-It must return exactly one row. **No row means that the names are different in your database:** adapt them here and below, or the next query finds nothing and seems to say that all is well. If the row ends in `_ci`, there is nothing to repair. Otherwise:
+If it ends in `_ci`, there is nothing to repair. If it returns no row, or `NULL` (a binary column), or if you renamed models or fields (`schema` of the plugin, `@map` in Prisma): these queries do not fit, compare the columns by hand. Otherwise:
 
 ```sql
 SELECT CONCAT('ALTER TABLE `', c.TABLE_NAME, '` MODIFY `', c.COLUMN_NAME, '` ', c.COLUMN_TYPE,
@@ -258,11 +261,18 @@ FROM information_schema.COLUMNS c
 JOIN information_schema.COLUMNS o
   ON o.TABLE_SCHEMA = c.TABLE_SCHEMA AND o.TABLE_NAME = 'organization' AND o.COLUMN_NAME = 'id'
 WHERE c.TABLE_SCHEMA = DATABASE() AND c.TABLE_NAME LIKE 'helpdesk%'
-  AND c.COLUMN_NAME IN ('scopeKey', 'numberKey', 'dedupeKey', 'identityKey', 'deletionKey', 'organizationId')
+  AND c.COLUMN_NAME IN (
+    'scopeKey', 'numberKey', 'dedupeKey', 'identityKey', 'deletionKey', 'organizationId',
+    'scope_key', 'number_key', 'dedupe_key', 'identity_key', 'deletion_key', 'organization_id')
   AND RIGHT(c.COLLATION_NAME, 3) = '_ci' AND RIGHT(o.COLLATION_NAME, 3) <> '_ci';
 ```
 
-**It changes nothing. It lists one statement for each column that ignores case while `organization.id` does not. No rows: nothing to repair,** if the names are right.
+**It changes nothing. It lists one statement for each column that ignores case while `organization.id` does not.** An empty answer means "nothing to repair" **only if it looked at the right columns.** This must return 8, one for each of our tables, with the names of Better Auth and Prisma as well as those of Drizzle:
+
+```sql
+SELECT COUNT(*) FROM information_schema.COLUMNS
+WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME LIKE 'helpdesk%' AND COLUMN_NAME IN ('scopeKey', 'scope_key');
+```
 
 1. Stop everything. Back up. **Migrate to 0.0.4 first,** then run the query, before any process with 0.0.4 starts.
 2. Look at the statements and run **all** of them. They keep the type and `NOT NULL`, which a plain `MODIFY` would lose, but not defaults or comments that you added yourself. They rebuild the tables, which takes time and blocks writing. Then run the query again: it must return no rows.
@@ -276,7 +286,7 @@ WHERE c.TABLE_SCHEMA = DATABASE() AND c.TABLE_NAME LIKE 'helpdesk%'
 6. **To delete the old rows,** call `purgeHelpdeskOrganization` with `previous: true` for each spelling. With foreign keys, the first can fail, because a ticket of the other one still needs its contact. **Repeat both until each has
    answered `verified: true`.** Until the time for the retry has come, the answer is `DELETION_PENDING`.
 
-Steps 1, 2 and 4 were tested with exactly this query on MySQL 8.0 and 8.4, from a 0.0.3 database to erasures and a restart afterwards. Steps 5 and 6 on MySQL 8.0 without foreign keys, with data written by 0.0.3. **Changing the columns on PostgreSQL was not tested.** Step 6 with foreign keys on PostgreSQL and SQLite, with rows made for the test.
+Steps 1, 2 and 4 were tested with exactly this query on MySQL 8.0 and 8.4, from a 0.0.3 database to erasures and a restart afterwards. With the names of Drizzle, only the queries and the statements were tested. Steps 5 and 6 on MySQL 8.0 without foreign keys, with data written by 0.0.3. **Changing the columns on PostgreSQL was not tested.** Step 6 with foreign keys on PostgreSQL and SQLite, with rows made for the test.
 
 ## Purging an organization
 
@@ -554,7 +564,7 @@ another system, and the reason given, restoring backups, does not hold.
 
    | In Better Auth | Tenant value                                                         | What to do                                                                                                                    |
    | -------------- | -------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-   | Not there      |                                                                      | Purge, and expect `verified: true`                                                                                            |
+   | Not there      |                                                                      | Purge, and expect `verified: true`. `false` each time, without an error: the backup has nothing of it, done                   |
    | There          | `SUBMISSION_NOT_ALLOWED`: it is not registered. Or both are `legacy` | Nothing here can tell which one it is. Somebody has to decide it from the host's records, for example by the date of creation |
    | There          | The same, and **not** `legacy`                                       | It is the one that was deleted. Delete it in Better Auth, then purge it, and expect `verified: true`                          |
    | There          | **Another**                                                          | **A later organization with the same id. Do not delete it.** Purge with `previous: true`                                      |
@@ -635,7 +645,7 @@ The same answer for an id under which nothing is known means just that. Check th
 - **Do not restore an organization while it is being purged.** If its row returns with its tenant value between the purge's check and its lock, its data is deleted.
 - **An operation that is under way when somebody loses access can still end (D16).** A change of a ticket checks again, when it writes, that the ticket has the same agent and team. It does not check the author again. Whoever saw it through a team or as an admin,
   and loses the account or the membership at that moment, can finish this one request. Deleting an account does not end every request at once. **What it leaves:**
-  - Account deleted: nobody can assign to them any more, and their next request is refused.
+  - Account deleted: no change can assign a ticket to them any more, and their next request is refused. A ticket that they were **filing** can be stored as assigned to them, except on PostgreSQL, where its foreign key refuses it. It looks taken. M1 closes this.
   - Removed from the organization: an assignment to them can stay on the ticket. They cannot read it, but it looks taken.
   - **Removed from the team only: if that request assigned the ticket to them, they keep it,** and read what is written in it later, until somebody assigns it again. That is no more than an assignment a second earlier would have given: **being assigned outlasts the
     team, always.** Whoever takes somebody out of a team for safety must look for the tickets that are assigned to them, **after** the removal.
