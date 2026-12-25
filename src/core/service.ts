@@ -150,7 +150,7 @@ export function createHelpdeskService(deps: ServiceDeps) {
     if (!contact || contact.deletedAt) return null;
     if ((await currentAddress(scope, contact))?.email !== contact.email) return null;
     // The contact may have got its new address since we found the token, and then the two agree.
-    // Whoever changes the address deletes the tokens first, so one that is still there is right.
+    // Whoever changes the address deletes the tokens before and after that.
     if (!(await repository.accessTokens.findByHash(tokenHash))) return null;
     return { scope, actor: { type: "customer", contactId, ticketId }, tokenHash };
   }
@@ -173,13 +173,17 @@ export function createHelpdeskService(deps: ServiceDeps) {
     current: Partial<Pick<Contact, "email" | "emailVerified" | "name">>,
   ): Promise<Contact | null> {
     return repository.transaction(async (tx) => {
-      if (current.email !== email) {
+      const moved = current.email !== email;
+      if (moved) {
         // Before the address: without transactions, a failure in between would make them valid
         // again. And under a lock, or a token could still be issued for the old one.
         if (!(await tx.contacts.lock(scope, id, { version }))) return null;
         await tx.accessTokens.deleteByContact(scope, id);
       }
-      return tx.contacts.update(scope, id, current, { version });
+      const updated = await tx.contacts.update(scope, id, current, { version });
+      // Without transactions the lock holds nobody up, so one may have been stored in between.
+      if (updated && moved) await tx.accessTokens.deleteByContact(scope, id);
+      return updated;
     });
   }
 

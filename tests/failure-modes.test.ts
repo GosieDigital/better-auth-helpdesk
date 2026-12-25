@@ -2,6 +2,7 @@ import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
 import type { HelpdeskOptions, HelpdeskRepository } from "../src/index.js";
 import { helpdesk } from "../src/index.js";
+import { sha256 } from "../src/shared/crypto.js";
 import { codeOf, createAuth, repositoryOf, signUp, type TestAuth } from "./harness.js";
 
 /** A helpdesk on SQLite whose repository the test can tamper with. */
@@ -316,6 +317,51 @@ test("without transactions, a token of the old address does not come back when i
   const next = await auth.api.issueHelpdeskAccessToken({ body: query });
   headers.set("x-helpdesk-token", next.accessToken);
   expect((await open()).id).toBe(ticket.id);
+});
+
+test("without transactions, a token for the old address that is stored during the change ends too", async () => {
+  let meanwhile: (() => Promise<unknown>) | undefined;
+  let store = {} as HelpdeskRepository;
+  const { auth } = await tampered((repository) => {
+    store = repository;
+    return withoutTransactions({
+      ...repository,
+      accessTokens: {
+        ...repository.accessTokens,
+        deleteByContact: async (scope, contactId) => {
+          await repository.accessTokens.deleteByContact(scope, contactId);
+          const run = meanwhile;
+          meanwhile = undefined;
+          await run?.();
+        },
+      },
+    });
+  });
+  const user = await signUp(auth);
+  const { ticket } = await auth.api.createHelpdeskCustomerTicket({
+    body: { subject: "S", body: "B" },
+    headers: user.headers,
+  });
+  const scope = { type: "instance", id: "default" } as const;
+  const { contactId } = (await store.tickets.findById(scope, ticket.id)) ?? { contactId: "" };
+  const token = crypto.randomUUID();
+  // As `issueHelpdeskAccessToken` does after it has compared the old address with the account.
+  meanwhile = async () =>
+    store.accessTokens.create(scope, {
+      tokenHash: await sha256(token),
+      ticketId: ticket.id,
+      contactId,
+      expiresAt: new Date(Date.now() + 60_000),
+    });
+  const { internalAdapter } = await auth.$context;
+  await internalAdapter.updateUser(user.id, { email: "moved@example.com" });
+  expect(meanwhile).toBeUndefined();
+  expect((await store.contacts.findById(scope, contactId))?.email).toBe("moved@example.com");
+  const open = auth.api.getHelpdeskCustomerTicket({
+    query: { ticketId: ticket.id },
+    headers: new Headers({ "x-helpdesk-token": token }),
+  });
+  expect(await codeOf(open)).toBe("HELPDESK_UNAUTHORIZED");
 });
 
 test("a token that ends while a message is tried again writes nothing", async () => {
