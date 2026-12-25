@@ -7,7 +7,8 @@ import {
   helpdesk,
 } from "../src/index.js";
 import { createBetterAuthRepository } from "../src/repositories/better-auth.js";
-import { codeOf, respell, signUp } from "./harness.js";
+import { sha256 } from "../src/shared/crypto.js";
+import { codeOf, http, respell, signUp } from "./harness.js";
 import { integrationOptions } from "./integration-options.js";
 import { repositoryContract } from "./repository-contract.js";
 
@@ -792,6 +793,328 @@ export function integrationSuite(
       for (const record of stored) await store.outbox.complete(record);
     });
 
+    describe("a token of an account that changes its address", () => {
+      type Helpdesk = Awaited<ReturnType<typeof instance>>;
+      const address = () => `${crypto.randomUUID()}@example.com`;
+
+      /** A user with a ticket and a token for it, as a host would put it into a mail. */
+      async function holder(options?: HelpdeskOptions) {
+        const auth = instance(options);
+        const context = await auth.$context;
+        // Last: the adapters of Drizzle and Prisma use the tables of the newest instance, and with
+        // `repository` there are none of ours.
+        const stored = (await instance().$context).adapter;
+        const user = await signUp(auth, address());
+        const adapter = context.adapter as unknown as DBAdapter;
+        const { ticket, conversation } = await auth.api.createHelpdeskCustomerTicket({
+          body: { subject: "S", body: "B" },
+          headers: user.headers,
+        });
+        const ticketId = ticket.id;
+        const issue = async () =>
+          (await auth.api.issueHelpdeskAccessToken({ body: { ticketId } })).accessToken;
+        const token = await issue();
+        const open = async (key = token) =>
+          http(auth, "GET", `/helpdesk/customer/ticket/get?ticketId=${ticketId}`, {
+            headers: new Headers({ "x-helpdesk-token": key }),
+          });
+        const read = async (key = token) => (await open(key)).status;
+        const send = (body: string) =>
+          http(auth, "POST", "/helpdesk/customer/message/send", {
+            headers: new Headers({ "x-helpdesk-token": token }),
+            body: { conversationId: conversation.id, body },
+          });
+        const messages = async () =>
+          (
+            await auth.api.listHelpdeskMessages({
+              query: { conversationId: conversation.id },
+              headers: user.headers,
+            })
+          ).items
+            .map(({ body }) => body)
+            .sort();
+        /** Not through Better Auth, so that no hook runs. */
+        const directly = (email: string) =>
+          adapter.update({
+            model: "user",
+            where: [{ field: "id", value: user.id }],
+            update: { email },
+          });
+        const tokens = () =>
+          stored.count({
+            model: "helpdeskAccessToken",
+            where: [{ field: "ticketId", value: ticketId }],
+          });
+        const contact = async () => {
+          const { contactId } = await auth.api.getHelpdeskTicket({
+            query: { ticketId },
+            headers: user.headers,
+          });
+          return auth.api.getHelpdeskContact({ query: { contactId }, headers: user.headers });
+        };
+        expect([await read(), await tokens()]).toEqual([200, 1]);
+        return {
+          auth: auth as Helpdesk,
+          adapter,
+          context,
+          user,
+          ticketId,
+          issue,
+          open,
+          read,
+          send,
+          messages,
+          directly,
+          tokens,
+          contact,
+        };
+      }
+
+      for (const way of ["/change-email", "updateUser"] as const) {
+        test(`ends with ${way}, and the contact follows`, async () => {
+          const { auth, context, user, issue, read, tokens, contact } = await holder();
+          const email = address();
+          if (way === "updateUser") await context.internalAdapter.updateUser(user.id, { email });
+          else {
+            const { status } = await http(auth, "POST", way, {
+              headers: user.headers,
+              body: { newEmail: email },
+            });
+            expect(status).toBe(200);
+          }
+          expect([await read(), await tokens()]).toEqual([401, 0]);
+          expect((await contact()).email).toBe(email);
+          expect(await read(await issue())).toBe(200);
+          // Their session still shows them their tickets.
+          const own = await auth.api.listHelpdeskCustomerTickets({ headers: user.headers });
+          expect(own.items).toHaveLength(1);
+        });
+      }
+
+      test("ends at once if the row is changed without a hook, and is removed later", async () => {
+        const first = await holder();
+        await first.directly(address());
+        expect([await first.read(), await first.tokens()]).toEqual([401, 1]);
+        // By the next token,
+        const next = await first.issue();
+        expect([await first.read(), await first.read(next), await first.tokens()]).toEqual([
+          401, 200, 1,
+        ]);
+        // or the next ticket.
+        const email = address();
+        await first.directly(email);
+        await first.auth.api.createHelpdeskCustomerTicket({
+          body: { subject: "S", body: "B" },
+          headers: first.user.headers,
+        });
+        expect([await first.read(next), await first.tokens()]).toEqual([401, 0]);
+        expect((await first.contact()).email).toBe(email);
+      });
+
+      test("opens nothing for a request that began after the change", async () => {
+        const { context, directly, user, read } = await holder();
+        for (const change of [
+          (email: string) => context.internalAdapter.updateUser(user.id, { email }),
+          directly,
+        ]) {
+          let changed = false;
+          const late: number[] = [];
+          const reader = async () => {
+            for (let left = 5; left > 0; ) {
+              const began = changed;
+              const status = await read();
+              if (!began) continue;
+              late.push(status);
+              left--;
+            }
+          };
+          const readers = times(6, reader);
+          await Bun.sleep(10);
+          await change(address());
+          changed = true;
+          await readers;
+          expect(new Set(late)).toEqual(new Set([401]));
+        }
+      });
+
+      for (const way of ["address", "revocation", "deletion"] as const) {
+        test(`writes nothing if it ended during the hook of a message: ${way}`, async () => {
+          let meanwhile = async (): Promise<unknown> => null;
+          const it = await holder({
+            hooks: { beforeMessageSend: async () => void (await meanwhile()) },
+          });
+          expect((await it.send("before")).status).toBe(200);
+          const { version } = await it.auth.api.getHelpdeskTicket({
+            query: { ticketId: it.ticketId },
+            headers: it.user.headers,
+          });
+          const { id: contactId } = await it.contact();
+          meanwhile = () =>
+            way === "address"
+              ? it.directly(address())
+              : way === "revocation"
+                ? it.auth.api.revokeHelpdeskAccessTokens({ body: { ticketId: it.ticketId } })
+                : it.auth.api.deleteHelpdeskContact({
+                    body: { contactId, mode: "anonymize" },
+                    headers: it.user.headers,
+                  });
+          const { status, json } = await it.send("late");
+          expect([status, json.code]).toEqual([401, "HELPDESK_UNAUTHORIZED"]);
+          expect(await it.messages()).toEqual(["B", "before"]);
+          const after = await it.auth.api.getHelpdeskTicket({
+            query: { ticketId: it.ticketId },
+            headers: it.user.headers,
+          });
+          expect(after.version).toBe(version);
+        });
+      }
+
+      test("ends too if it is being issued while the address changes", async () => {
+        const { context, user, ticketId, contact, open } = await holder();
+        const store = await repository();
+        const scope = { type: "instance", id: "default" } as const;
+        const { id: contactId } = await contact();
+        const token = crypto.randomUUID();
+        const locked = Promise.withResolvers<void>();
+        // As `issueHelpdeskAccessToken` does after it has read the old address.
+        const issuing = store.transaction(async (tx) => {
+          await tx.contacts.lock(scope, contactId);
+          await tx.accessTokens.create(scope, {
+            tokenHash: await sha256(token),
+            ticketId,
+            contactId,
+            expiresAt: new Date(Date.now() + 60_000),
+          });
+          locked.resolve();
+          if (!name.includes("SQLite")) await Bun.sleep(100);
+        });
+        await (name.includes("SQLite") ? issuing : locked.promise);
+        await context.internalAdapter.updateUser(user.id, { email: address() });
+        await issuing;
+        expect(await store.accessTokens.findByHash(await sha256(token))).toBeNull();
+        expect((await open(token)).status).toBe(401);
+      });
+
+      test("opens nothing for a contact that was anonymized, even if it is left behind", async () => {
+        const { auth, user, ticketId, contact, open } = await holder();
+        const { id: contactId } = await contact();
+        const body = { contactId, mode: "anonymize" } as const;
+        await auth.api.deleteHelpdeskContact({ body, headers: user.headers });
+        const token = crypto.randomUUID();
+        const store = await repository();
+        await store.accessTokens.create(
+          { type: "instance", id: "default" },
+          {
+            tokenHash: await sha256(token),
+            ticketId,
+            contactId,
+            expiresAt: new Date(Date.now() + 60_000),
+          },
+        );
+        expect((await open(token)).status).toBe(401);
+      });
+
+      test("stays if only the name changes, or the spelling of the address", async () => {
+        const { context, directly, user, read, tokens } = await holder();
+        await context.internalAdapter.updateUser(user.id, { name: "Renamed" });
+        await directly(user.email.toUpperCase());
+        expect([await read(), await tokens()]).toEqual([200, 1]);
+      });
+
+      test("opens nothing while the account cannot be read, or is not there", async () => {
+        const { context, issue, open, send, messages } = await holder();
+        const { adapter } = context;
+        const { findOne } = adapter;
+        const accounts = (answer: () => Promise<null>) => {
+          adapter.findOne = ((query: { model: string }) =>
+            query.model === "user"
+              ? answer()
+              : findOne(query as never)) as unknown as typeof findOne;
+        };
+        try {
+          accounts(() => Promise.reject(new Error("database gone")));
+          for (const { status, text } of [await open(), await send("late")]) {
+            expect(status).toBe(500);
+            expect(text).not.toContain("ticket");
+          }
+          expect(await codeOf(issue())).toContain("database gone");
+          accounts(() => Promise.resolve(null));
+          expect([(await open()).status, (await send("late")).status]).toEqual([401, 401]);
+          expect(await codeOf(issue())).toBe("CONTACT_NOT_FOUND");
+        } finally {
+          adapter.findOne = findOne;
+        }
+        expect([(await open()).status, await messages()]).toEqual([200, ["B"]]);
+      });
+
+      test("is found in every scope, also with more contacts than fit on a page", async () => {
+        const store = await repository();
+        const { contacts } = store;
+        const { context, user } = await holder();
+        const email = user.email;
+        const add = (id: string, userId: string | null) =>
+          contacts.findOrCreate(
+            { type: "organization", id },
+            {
+              email,
+              emailVerified: false,
+              name: null,
+              userId,
+              identityKey: `test:${crypto.randomUUID()}`,
+              createdAt: new Date(),
+            },
+          );
+        const other = await signUp(instance(), address());
+        await add("not-theirs", other.id);
+        await add("nobody", null);
+        const scopes = Array.from({ length: 120 }, (_, index) => `scope-${index}`);
+        for (const id of scopes) await add(id, user.id);
+        const found = (await contacts.listByUser?.(user.id)) ?? [];
+        expect(found.map(({ scope }) => scope.id).sort()).toEqual(["default", ...scopes].sort());
+        for (const { scope, contact } of found) {
+          expect(await contacts.findById(scope, contact.id)).toEqual(contact);
+        }
+        const now = address();
+        await context.internalAdapter.updateUser(user.id, { email: now });
+        const after = (await contacts.listByUser?.(user.id)) ?? [];
+        expect([after.length, ...new Set(after.map(({ contact }) => contact.email))]).toEqual([
+          121,
+          now,
+        ]);
+      });
+
+      test("of a visitor, or of somebody whose account was deleted, still works", async () => {
+        const { context, user, auth, read } = await holder({ customers: { allowAnonymous: true } });
+        await context.internalAdapter.deleteUser(user.id);
+        expect(await read()).toBe(200);
+        const { ticket, accessToken } = await auth.api.createHelpdeskCustomerTicket({
+          body: { email: address(), subject: "S", body: "B" },
+        });
+        const opened = await auth.api.getHelpdeskCustomerTicket({
+          query: { ticketId: ticket.id },
+          headers: new Headers({ "x-helpdesk-token": accessToken ?? "" }),
+        });
+        expect(opened.id).toBe(ticket.id);
+      });
+
+      test("ends too with a repository that cannot list the contacts of a user", async () => {
+        const { contacts, ...own } = await repository();
+        const { listByUser: _, ...old } = contacts;
+        const { context, user, auth, read, tokens, issue } = await holder({
+          repository: { ...own, contacts: old },
+        });
+        await context.internalAdapter.updateUser(user.id, { email: address() });
+        // By the check alone.
+        expect([await read(), await tokens()]).toEqual([401, 1]);
+        await auth.api.createHelpdeskCustomerTicket({
+          body: { subject: "S", body: "B" },
+          headers: user.headers,
+        });
+        expect(await tokens()).toBe(0);
+        expect(await read(await issue())).toBe(200);
+      });
+    });
+
     test("a user who is deleted while they get a ticket does not stay on it", async () => {
       let meanwhile = async () => {};
       const auth = instance({ hooks: { beforeTicketUpdate: () => meanwhile() } });
@@ -807,6 +1130,35 @@ export function integrationSuite(
       expect(await outcome(assigned)).toBe("INVALID_ASSIGNEE");
       const query = { ticketId: ticket.id };
       expect((await auth.api.getHelpdeskTicket({ query, headers })).assigneeId).toBeNull();
+    });
+
+    test("an agent who is deleted while they file a ticket does not stay on it", async () => {
+      let meanwhile = async () => {};
+      const auth = instance({
+        agents: {
+          resolveRoles: ({ user }) => (user.name === "restricted" ? "restricted" : "admin"),
+        },
+        hooks: { beforeTicketCreate: () => meanwhile() },
+      });
+      const { headers } = await signUp(auth, `${crypto.randomUUID()}@example.com`);
+      const leaver = await signUp(auth, `restricted@${crypto.randomUUID()}.example.com`);
+      const { ticket } = await auth.api.ingestHelpdeskTicket({
+        body: { email: `${crypto.randomUUID()}@example.com`, subject: "S", body: "B" },
+      });
+      const { contactId, id: ticketId } = ticket;
+      // They may only file for a contact they can see.
+      await auth.api.assignHelpdeskTicket({ body: { ticketId, assigneeId: leaver.id }, headers });
+      const { internalAdapter } = await auth.$context;
+      const file = () =>
+        auth.api.createHelpdeskTicket({
+          body: { contactId, subject: "Late", body: "B" },
+          headers: leaver.headers,
+        });
+      expect((await file()).ticket.assigneeId).toBe(leaver.id);
+      meanwhile = () => internalAdapter.deleteUser(leaver.id);
+      expect(await outcome(file())).toBe("INVALID_ASSIGNEE");
+      const { items } = await auth.api.listHelpdeskTickets({ query: { contactId }, headers });
+      expect(items.map(({ assigneeId }) => assigneeId)).toEqual(items.map(() => null));
     });
 
     test.if(respell("a", name, generateId) !== null)(

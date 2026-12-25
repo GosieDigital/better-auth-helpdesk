@@ -127,7 +127,7 @@ export async function submitterAccess(
 
 /** The user's contact, brought up to date with their account each time they file a ticket. */
 async function userContact(
-  { repository }: HelpdeskRuntime,
+  { repository, service }: HelpdeskRuntime,
   scope: HelpdeskScope,
   user: HelpdeskUser,
 ): Promise<Contact> {
@@ -151,9 +151,8 @@ async function userContact(
   ) {
     return contact;
   }
-  const { version } = contact;
   return (
-    (await repository.contacts.update(scope, contact.id, current, { version })) ??
+    (await service.followAccount(scope, contact, current)) ??
     // Another request was faster. It read the same account.
     (await repository.contacts.findByIdentityKey(scope, identityKey)) ??
     contact

@@ -31,16 +31,51 @@ public issue.
   messages and contact. A test goes through every endpoint of the plugin and fails for one it does not know.
 - What is hidden gives the same answer as what does not exist, by id and by number.
 - The assignment that was checked is part of the write's condition in the database. A ticket that is reassigned in
-  between is checked again.
+  between is checked again. A change or assignment of a ticket is refused with `TICKET_CONFLICT` then, also if the
+  assignment was changed by SQL, or because the agent's account was deleted. For an agent with `ticket:read` the
+  assignment decides nothing, so only `version` tells them: **SQL that changes a ticket should raise its `version`.**
 - A repeated request with an idempotency key shows its first result only to somebody who may still see the ticket.
 - Ids in a restricted agent's own requests can come from links and mails. They get "not found", and nothing is logged.
 - **Ticket numbers are counted.** Whoever files two tickets can estimate how many came in between. A number opens nothing.
+
+### Requests that are under way
+
+An agent's account, membership and teams are read when a request begins, and not again before it writes. We cannot lock
+Better Auth's rows. So a request that has passed this check can still go through after the agent has lost the right to it. The
+next request is refused. What the last one can leave behind:
+
+| Meanwhile                                        | The change of a ticket                                                | An assignment                                                                        |
+| ------------------------------------------------ | --------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| Ticket goes to others                            | Refused, except by an agent with `ticket:read` (see above)            | The same                                                                             |
+| Agent's account deleted                          | Refused if the ticket was assigned to them. Otherwise it goes through | To them: refused, and they stay on nothing. To others: like the change               |
+| Agent leaves the team                            | Goes through, unless the ticket goes to others as well                | Goes through. If they gave it to themselves, **they keep it**, see below             |
+| Agent leaves the organization, or loses the role | Goes through                                                          | Goes through. A ticket they gave to themselves stays theirs, but they cannot read it |
+
+**An assignment outlasts the team.** Whoever has a ticket keeps it when they leave the team it belongs to, whether they got
+it long ago or with their last request. The same goes for losing the organization or the role: nothing is unassigned. If
+that matters, reassign their tickets after you have removed them.
+
+A ticket that a restricted agent files is assigned to them. If their account is deleted at that moment, the request fails
+with `INVALID_ASSIGNEE`. The ticket may be stored then, assigned to nobody.
+
+What an agent writes while their account is deleted may keep their id as its author, if the database has no foreign keys.
 
 ## Customers
 
 - An access token has 256 random bits, is stored as a SHA-256 hash, expires after 30 days by default, and can
   be revoked per ticket. It travels in the `x-helpdesk-token` header. The client plugin sends it to customer
   endpoints only.
+- **A token ends with the address it was issued for.** If its contact belongs to an account, the account's row is read
+  each time the token is used. The token opens nothing if the address is another one now, however it was changed, or if
+  the account is not there. If the row cannot be read, the request fails. This needs no plugin besides the helpdesk.
+  - It is read again before a message is written, after your `beforeMessageSend` hook, together with the token itself. A
+    request that has passed that second look still goes through: we cannot lock Better Auth's row.
+  - When Better Auth changes the address, the contacts of the account in every organization get the new one, and their
+    tokens are deleted. If you change it by SQL or in an application without this plugin, or if this step fails, which is
+    logged, it happens with the user's next ticket or the next token you issue. Until then the old tokens are refused but
+    still stored: if the account gets its old address back, they work again.
+  - A token you issue after the change belongs to the new address. Send it there.
+  - A visitor has no account, so nobody can know that they gave up their address. Revoke the token, or change the contact.
 - A mail that is ingested again with `issueAccessToken` gets a new token, also after you revoked the first one, but only
   while the ticket still belongs to that address.
 - Whoever has the token has the ticket. Treat links that contain one like passwords.
@@ -101,7 +136,8 @@ only its customer can answer there.
 - **Deleting an organization:** call `purgeHelpdeskOrganization`, for example from the organization plugin's
   `afterDeleteOrganization` hook. Its access tokens stop working at once, but the data stays until then.
 - **Deleting a user** through Better Auth keeps their contact with its name and address, and removes them as assignee and
-  author. Delete the contact as well if you have to. Rows deleted by other means keep the old id.
+  author. Delete the contact as well if you have to. Rows deleted by other means keep the old id, unless the database has
+  foreign keys. The contact's tokens open nothing then.
 
 ## Not covered
 

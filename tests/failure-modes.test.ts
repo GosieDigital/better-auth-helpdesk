@@ -281,3 +281,91 @@ test("a user can be deleted when the helpdesk fails to forget them", async () =>
   await internalAdapter.deleteUser(user.id);
   expect(await internalAdapter.findUserById(user.id)).toBeNull();
 });
+
+test("without transactions, a token of the old address does not come back when its removal fails", async () => {
+  let broken = false;
+  const { auth } = await tampered((repository) =>
+    withoutTransactions({
+      ...repository,
+      accessTokens: {
+        ...repository.accessTokens,
+        deleteByContact: (scope, id) =>
+          broken
+            ? Promise.reject(new Error("disk"))
+            : repository.accessTokens.deleteByContact(scope, id),
+      },
+    }),
+  );
+  const user = await signUp(auth);
+  const { ticket } = await auth.api.createHelpdeskCustomerTicket({
+    body: { subject: "S", body: "B" },
+    headers: user.headers,
+  });
+  const query = { ticketId: ticket.id };
+  const { accessToken } = await auth.api.issueHelpdeskAccessToken({ body: query });
+  const headers = new Headers({ "x-helpdesk-token": accessToken });
+  const open = () => auth.api.getHelpdeskCustomerTicket({ query, headers });
+  expect((await open()).id).toBe(ticket.id);
+  broken = true;
+  const { internalAdapter } = await auth.$context;
+  await internalAdapter.updateUser(user.id, { email: "moved@example.com" });
+  // The change of the account is not undone.
+  expect(await internalAdapter.findUserById(user.id)).toMatchObject({ email: "moved@example.com" });
+  expect(await codeOf(open)).toBe("HELPDESK_UNAUTHORIZED");
+  broken = false;
+  const next = await auth.api.issueHelpdeskAccessToken({ body: query });
+  headers.set("x-helpdesk-token", next.accessToken);
+  expect((await open()).id).toBe(ticket.id);
+});
+
+test("a token that ends while a message is tried again writes nothing", async () => {
+  let meanwhile: (() => Promise<unknown>) | undefined;
+  const { auth } = await tampered((repository) => ({
+    ...repository,
+    transaction: (work) =>
+      repository
+        .transaction((tx) =>
+          work({
+            ...tx,
+            tickets: {
+              ...tx.tickets,
+              // The first attempt meets somebody else's write.
+              update: async (...change) => {
+                if (!meanwhile) return tx.tickets.update(...change);
+                return null;
+              },
+            },
+          }),
+        )
+        .catch(async (error) => {
+          await meanwhile?.();
+          meanwhile = undefined;
+          throw error;
+        }),
+  }));
+  const user = await signUp(auth);
+  const { ticket, conversation } = await auth.api.createHelpdeskCustomerTicket({
+    body: { subject: "S", body: "B" },
+    headers: user.headers,
+  });
+  const { accessToken } = await auth.api.issueHelpdeskAccessToken({
+    body: { ticketId: ticket.id },
+  });
+  const { adapter } = await auth.$context;
+  meanwhile = () =>
+    adapter.update({
+      model: "user",
+      where: [{ field: "id", value: user.id }],
+      update: { email: "moved@example.com" },
+    });
+  const send = auth.api.sendHelpdeskCustomerMessage({
+    body: { conversationId: conversation.id, body: "Late" },
+    headers: new Headers({ "x-helpdesk-token": accessToken }),
+  });
+  expect(await codeOf(send)).toBe("HELPDESK_UNAUTHORIZED");
+  const { items } = await auth.api.listHelpdeskMessages({
+    query: { conversationId: conversation.id },
+    headers: user.headers,
+  });
+  expect(items.map(({ body }) => body)).toEqual(["B"]);
+});

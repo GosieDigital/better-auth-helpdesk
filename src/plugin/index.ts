@@ -40,7 +40,7 @@ export function helpdesk(options: HelpdeskOptions = {}) {
           "[helpdesk] Nobody is an agent. Set agents.userIds or agents.resolveRoles.",
         );
       }
-      const { repository } = runtimeFor(context);
+      const { repository, service } = runtimeFor(context);
       assertRepository(repository);
       const database = databaseOf(context.adapter);
       // There, Better Auth creates serial keys without AUTOINCREMENT.
@@ -68,6 +68,20 @@ export function helpdesk(options: HelpdeskOptions = {}) {
         options: {
           databaseHooks: {
             user: {
+              update: {
+                // Only cleans up: a token is compared with the account whenever it is used.
+                after: async ({ id }) => {
+                  try {
+                    await service.accountChanged(id);
+                  } catch (error) {
+                    // The account is changed already. There is nothing to abort.
+                    context.logger.error(
+                      "[helpdesk] Could not update an account's contacts",
+                      error,
+                    );
+                  }
+                },
+              },
               delete: {
                 // The database does this only where it has foreign keys, and enforces them.
                 after: async ({ id }) => {

@@ -37,6 +37,14 @@ contract tests do.
 - `tickets.create` gets `number`, unique within the scope.
 - `purge` also deletes the counter.
 
+### What changed after 0.0.3
+
+- **New and optional:** `contacts.listByUser`, a _system_ method that returns the contacts of a user in every scope. A
+  repository without it works, and its tokens are as safe: they are compared with the account whenever they are used. The
+  contacts of an account whose address changes get the new one later, with the next ticket or token.
+- When an account's address changes, `contacts.lock`, `accessTokens.deleteByContact` and `contacts.update` run in one
+  transaction, in this order.
+
 ## Realtime
 
 ```ts

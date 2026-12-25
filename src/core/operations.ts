@@ -23,6 +23,8 @@ export interface ServiceDeps {
   hooks: HelpdeskBeforeHooks;
   directory: AgentDirectory;
   accessTokenTtlSeconds: number;
+  /** The user's account as it is stored now. Null if there is none, and throws if nobody can tell. */
+  findAccount(userId: string): Promise<{ email: string; emailVerified: boolean } | null>;
   /** Recognizes the auth library's own error, which a before hook may throw to reject. */
   isAuthError: (error: unknown) => boolean;
   logError: (message: string, error: unknown) => void;
