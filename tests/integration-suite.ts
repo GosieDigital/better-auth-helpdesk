@@ -592,9 +592,25 @@ export function integrationSuite(
             }),
         ][round % 3];
         await Bun.sleep(5);
-        await change?.();
+        // Documented in docs/DATABASE-DESIGN.md: with this much filed, an erasure may give up.
+        const refused = await change?.().then(
+          () => null,
+          (error) => error.body.code as string,
+        );
         done = true;
         await Promise.all(visitors);
+        if (refused) {
+          expect([round % 3, refused]).toEqual([0, "CONTACT_CONFLICT"]);
+          for (const { ticket } of filed) {
+            const kept = await store.tickets.findById(instanceScope, ticket.id);
+            expect(kept?.contactId).toBe(contactId);
+          }
+          // As soon as nobody files any more, it succeeds, and takes all of them.
+          await api.deleteHelpdeskContact({ body: { contactId, mode: "erase" }, headers });
+          for (const { ticket } of filed) {
+            expect(await store.tickets.findById(instanceScope, ticket.id)).toBeNull();
+          }
+        }
         for (const { ticket, conversation, accessToken } of filed) {
           const found = await store.tickets.findById(instanceScope, ticket.id);
           const thread = await store.conversations.findById(instanceScope, conversation.id);

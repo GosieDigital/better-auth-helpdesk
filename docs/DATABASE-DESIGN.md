@@ -121,6 +121,13 @@ Both are about MySQL and its default isolation, `REPEATABLE READ`. The code is t
 
 `bun run test:races` runs deletions and merges against other requests in every order of their steps.
 
+**An erasure can lose against whoever files without pause.** If tickets for the contact keep arriving faster than one attempt
+takes, all five attempts fail, and nothing is erased. In our measurement, one visitor who sends the next ticket as soon as the
+last one is stored made 20 of 40 erasures fail on PostgreSQL and 35 to 36 of 40 on MySQL, and two such visitors nearly all.
+With 20 ms or more between tickets, all 40 succeeded. Merging, anonymizing and other contacts are not affected. If it happens,
+stop the sender first, with `customers.canSubmit` or a rate limit, and erase again. In production, Better Auth's rate limit
+already keeps each client to 5 new tickets a minute.
+
 ### Who still waits
 
 - **Whoever has to do with the contact** that is being deleted or merged.

@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { type BetterAuthOptions, betterAuth } from "better-auth";
 import type { HelpdeskOptions } from "../src/index.js";
-import { repositoryOf, signUp, type TestAuth } from "./harness.js";
+import { repositoryOf, signUp, type TestAuth, type TestUser } from "./harness.js";
 import { integrationOptions } from "./integration-options.js";
 
 type Rows = Record<string, unknown>[];
@@ -31,10 +31,10 @@ export function waitsTest(name: string, pools: Pools, generateId?: "serial") {
 
   test(`${name}: nobody waits for a deletion or merge that is about somebody else`, async () => {
     const auth = open(pools.others);
+    const signedUp = [await signUp(auth), await signUp(auth), await signUp(auth)];
     // The lowest id of all users is next to "nobody" in the index of assignees.
-    const idle = await signUp(auth);
-    const agent = await signUp(auth);
-    const busy = await signUp(auth);
+    signedUp.sort((a, b) => Number(a.id) - Number(b.id) || a.id.localeCompare(b.id, "en"));
+    const [busy, idle, agent] = signedUp as [TestUser, TestUser, TestUser];
     const { api } = auth;
     const { headers } = agent;
     const visit = (email = `${crypto.randomUUID()}@example.com`) =>
@@ -147,8 +147,9 @@ export function waitsTest(name: string, pools: Pools, generateId?: "serial") {
       ["erasing the newest contact", () => erase(newest)],
       ["merging the newest contact", () => merge(newer, fourth)],
       ["merging 250 tickets", () => merge(first, second)],
-      ["erasing 500 tickets, and one that was merged", () => erase(second)],
-      ["anonymizing", () => erase(third, "anonymize")],
+      ["merging 500 tickets, and one that was merged", () => merge(second, third)],
+      ["erasing 750 tickets, and two that were merged", () => erase(third)],
+      ["anonymizing, and one that was merged", () => erase(fourth, "anonymize")],
       [
         "changing an address",
         () =>
