@@ -44,12 +44,12 @@ An agent's account, membership and teams are read when a request begins, and not
 Better Auth's rows. So a request that has passed this check can still go through after the agent has lost the right to it. The
 next request is refused. What the last one can leave behind:
 
-| Meanwhile                                        | The change of a ticket                                                | An assignment                                                                        |
-| ------------------------------------------------ | --------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
-| Ticket goes to others                            | Refused, except by an agent with `ticket:read` (see above)            | The same                                                                             |
-| Agent's account deleted                          | Refused if the ticket was assigned to them. Otherwise it goes through | To them: refused, and they stay on nothing. To others: like the change               |
-| Agent leaves the team                            | Goes through, unless the ticket goes to others as well                | Goes through. If they gave it to themselves, **they keep it**, see below             |
-| Agent leaves the organization, or loses the role | Goes through                                                          | Goes through. A ticket they gave to themselves stays theirs, but they cannot read it |
+| Meanwhile                                        | The change of a ticket                                                           | An assignment                                                                        |
+| ------------------------------------------------ | -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| Ticket goes to others                            | Refused. By an agent with `ticket:read` only if `version` was raised             | The same                                                                             |
+| Agent's account deleted                          | Refused if the ticket was assigned to them, see below. Otherwise it goes through | To them: refused, and they stay on nothing. To others: like the change               |
+| Agent leaves the team                            | Goes through, unless the ticket goes to others as well                           | Goes through. If they gave it to themselves, **they keep it**, see below             |
+| Agent leaves the organization, or loses the role | Goes through                                                                     | Goes through. A ticket they gave to themselves stays theirs, but they cannot read it |
 
 **An assignment outlasts the team.** Whoever has a ticket keeps it when they leave the team it belongs to, whether they got
 it long ago or with their last request. The same goes for losing the organization or the role: nothing is unassigned. If
@@ -57,6 +57,9 @@ that matters, reassign their tickets after you have removed them.
 
 A ticket that a restricted agent files is assigned to them. If their account is deleted at that moment, the request fails
 with `INVALID_ASSIGNEE`. The ticket may be stored then, assigned to nobody.
+
+If an account is deleted by SQL and the database has no foreign keys, its id stays on its tickets, and nothing is refused
+because of that. Delete users through Better Auth.
 
 What an agent writes while their account is deleted may keep their id as its author, if the database has no foreign keys.
 
@@ -67,14 +70,17 @@ What an agent writes while their account is deleted may keep their id as its aut
   endpoints only.
 - **A token ends with the address it was issued for.** If its contact belongs to an account, the account's row is read
   each time the token is used. The token opens nothing if the address is another one now, however it was changed, or if
-  the account is not there. If the row cannot be read, the request fails. This needs no plugin besides the helpdesk.
+  the account was deleted: nobody can tell any more whether it had left the address. If the row cannot be read, the
+  request fails. This needs no plugin besides the helpdesk.
   - It is read again before a message is written, after your `beforeMessageSend` hook, together with the token itself. A
     request that has passed that second look still goes through: we cannot lock Better Auth's row.
   - When Better Auth changes the address, the contacts of the account in every organization get the new one, and their
     tokens are deleted. If you change it by SQL or in an application without this plugin, or if this step fails, which is
     logged, it happens with the user's next ticket or the next token you issue. Until then the old tokens are refused but
     still stored: if the account gets its old address back, they work again.
-  - A token you issue after the change belongs to the new address. Send it there.
+  - **Issue a token first, then read the contact, and send the token to the address you find there.** Issuing takes over the
+    account's current address. If you read the contact before that, you may send a working token to the old one.
+  - No token can be issued for the contact of a deleted account (`CONTACT_NOT_FOUND`).
   - A visitor has no account, so nobody can know that they gave up their address. Revoke the token, or change the contact.
 - A mail that is ingested again with `issueAccessToken` gets a new token, also after you revoked the first one, but only
   while the ticket still belongs to that address.
@@ -137,7 +143,7 @@ only its customer can answer there.
   `afterDeleteOrganization` hook. Its access tokens stop working at once, but the data stays until then.
 - **Deleting a user** through Better Auth keeps their contact with its name and address, and removes them as assignee and
   author. Delete the contact as well if you have to. Rows deleted by other means keep the old id, unless the database has
-  foreign keys. The contact's tokens open nothing then.
+  foreign keys. Either way, the contact's tokens open nothing any more.
 
 ## Not covered
 

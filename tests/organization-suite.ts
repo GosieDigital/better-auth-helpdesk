@@ -209,6 +209,11 @@ export function organizationSuite(
                   headers,
                 }),
               deleteAccount: () => context.internalAdapter.deleteUser(user.id),
+              leaveOrganization: () =>
+                api.removeMember({
+                  body: { memberIdOrEmail: user.email, organizationId },
+                  headers,
+                }),
               leaveTeam: () => api.removeTeamMember({ body: membership, headers }),
             };
           },
@@ -249,11 +254,16 @@ export function organizationSuite(
       for (const [way, end] of [
         ["team", "deleteAccount"],
         ["team", "leaveTeam"],
+        ["team", "leaveOrganization"],
         ["admin", "deleteAccount"],
       ] as const) {
         test(`still ends, and is the last one: ${way}, ${end}`, async () => {
           const { agent, during, red } = await world();
-          const next = end === "leaveTeam" ? "TICKET_NOT_FOUND" : "UNAUTHORIZED";
+          const next = {
+            leaveTeam: "TICKET_NOT_FOUND",
+            leaveOrganization: "HELPDESK_FORBIDDEN",
+            deleteAccount: "UNAUTHORIZED",
+          }[end];
 
           const it = await agent(way);
           during(it[end]);
@@ -264,10 +274,10 @@ export function organizationSuite(
           const other = await agent(way);
           during(other[end]);
           const assigned = await other.attempt("assign");
-          if (end === "leaveTeam") {
-            // An assignment outlasts the team, whenever it was made.
+          if (end !== "deleteAccount") {
+            // An assignment outlasts the team, whenever it was made. Without a membership, it is of no use.
             expect([assigned, (await other.read()).assigneeId]).toEqual(["ok", other.id]);
-            expect(await other.attempt("update")).toBe("ok");
+            expect(await other.attempt("update")).toBe(end === "leaveTeam" ? "ok" : next);
           } else {
             // Nobody can assign to an account that is gone, not even its owner.
             expect(assigned).toBe(way === "team" ? "INVALID_ASSIGNEE" : "ok");

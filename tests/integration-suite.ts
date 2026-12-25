@@ -1083,18 +1083,58 @@ export function integrationSuite(
         ]);
       });
 
-      test("of a visitor, or of somebody whose account was deleted, still works", async () => {
-        const { context, user, auth, read } = await holder({ customers: { allowAnonymous: true } });
-        await context.internalAdapter.deleteUser(user.id);
-        expect(await read()).toBe(200);
-        const { ticket, accessToken } = await auth.api.createHelpdeskCustomerTicket({
+      test("does not come back when the account is deleted, and a visitor's stays", async () => {
+        for (const move of [false, true]) {
+          const { context, adapter, user, directly, read, issue, tokens } = await holder();
+          if (move) await directly(address());
+          const where = [{ field: "id", value: user.id }];
+          // By SQL, a foreign key takes the user off the contact. No hook runs.
+          if (move) await adapter.delete({ model: "user", where });
+          else await context.internalAdapter.deleteUser(user.id);
+          await (await repository()).forgetUser(user.id);
+          expect([await tokens(), await read()]).toEqual([1, 401]);
+          expect(await codeOf(issue())).toBe("CONTACT_NOT_FOUND");
+        }
+        const { api } = instance({ customers: { allowAnonymous: true } });
+        const { ticket, accessToken } = await api.createHelpdeskCustomerTicket({
           body: { email: address(), subject: "S", body: "B" },
         });
-        const opened = await auth.api.getHelpdeskCustomerTicket({
-          query: { ticketId: ticket.id },
-          headers: new Headers({ "x-helpdesk-token": accessToken ?? "" }),
+        const query = { ticketId: ticket.id };
+        const next = await api.issueHelpdeskAccessToken({ body: query });
+        for (const token of [accessToken, next.accessToken]) {
+          const headers = new Headers({ "x-helpdesk-token": token ?? "" });
+          expect((await api.getHelpdeskCustomerTicket({ query, headers })).id).toBe(ticket.id);
+        }
+      });
+
+      test("ends, and the contact ends up right, although two changes overlap", async () => {
+        const [middle, last] = [address(), address()];
+        let overlap = async () => {};
+        const own = await repository();
+        const it = await holder({
+          repository: {
+            ...own,
+            transaction: async (work) => {
+              const now = overlap;
+              overlap = async () => {};
+              await now();
+              return own.transaction(work);
+            },
+          },
         });
-        expect(opened.id).toBe(ticket.id);
+        const { user, context, read } = it;
+        overlap = async () => {
+          // Better Auth's second change, with its hook, while the first one's hook is at work.
+          await context.internalAdapter.updateUser(user.id, { email: last, emailVerified: true });
+          // And somebody who had read the account in between.
+          const found = (await own.contacts.listByUser?.(user.id)) ?? [];
+          for (const { scope, contact } of found) {
+            await own.contacts.update(scope, contact.id, { email: middle }, contact);
+          }
+        };
+        await context.internalAdapter.updateUser(user.id, { email: middle });
+        expect(await read()).toBe(401);
+        expect(await it.contact()).toMatchObject({ email: last, emailVerified: true });
       });
 
       test("ends too with a repository that cannot list the contacts of a user", async () => {
@@ -1132,34 +1172,42 @@ export function integrationSuite(
       expect((await auth.api.getHelpdeskTicket({ query, headers })).assigneeId).toBeNull();
     });
 
-    test("an agent who is deleted while they file a ticket does not stay on it", async () => {
-      let meanwhile = async () => {};
-      const auth = instance({
-        agents: {
-          resolveRoles: ({ user }) => (user.name === "restricted" ? "restricted" : "admin"),
-        },
-        hooks: { beforeTicketCreate: () => meanwhile() },
-      });
-      const { headers } = await signUp(auth, `${crypto.randomUUID()}@example.com`);
-      const leaver = await signUp(auth, `restricted@${crypto.randomUUID()}.example.com`);
-      const { ticket } = await auth.api.ingestHelpdeskTicket({
-        body: { email: `${crypto.randomUUID()}@example.com`, subject: "S", body: "B" },
-      });
-      const { contactId, id: ticketId } = ticket;
-      // They may only file for a contact they can see.
-      await auth.api.assignHelpdeskTicket({ body: { ticketId, assigneeId: leaver.id }, headers });
-      const { internalAdapter } = await auth.$context;
-      const file = () =>
-        auth.api.createHelpdeskTicket({
-          body: { contactId, subject: "Late", body: "B" },
-          headers: leaver.headers,
+    for (const key of [undefined, "same-key"]) {
+      const title = `an agent who is deleted while they file a ticket does not stay on it, key: ${key}`;
+      test(title, async () => {
+        let meanwhile = async () => {};
+        const auth = instance({
+          agents: {
+            resolveRoles: ({ user }) => (user.name === "restricted" ? "restricted" : "admin"),
+          },
+          hooks: { beforeTicketCreate: () => meanwhile() },
         });
-      expect((await file()).ticket.assigneeId).toBe(leaver.id);
-      meanwhile = () => internalAdapter.deleteUser(leaver.id);
-      expect(await outcome(file())).toBe("INVALID_ASSIGNEE");
-      const { items } = await auth.api.listHelpdeskTickets({ query: { contactId }, headers });
-      expect(items.map(({ assigneeId }) => assigneeId)).toEqual(items.map(() => null));
-    });
+        const { headers } = await signUp(auth, `${crypto.randomUUID()}@example.com`);
+        const leaver = await signUp(auth, `restricted@${crypto.randomUUID()}.example.com`);
+        const { ticket } = await auth.api.ingestHelpdeskTicket({
+          body: { email: `${crypto.randomUUID()}@example.com`, subject: "S", body: "B" },
+        });
+        const { contactId, id: ticketId } = ticket;
+        // They may only file for a contact they can see.
+        await auth.api.assignHelpdeskTicket({ body: { ticketId, assigneeId: leaver.id }, headers });
+        const { internalAdapter } = await auth.$context;
+        const file = (idempotencyKey?: string) =>
+          auth.api.createHelpdeskTicket({
+            body: {
+              contactId,
+              subject: "Late",
+              body: "B",
+              ...(idempotencyKey && { idempotencyKey }),
+            },
+            headers: leaver.headers,
+          });
+        expect((await file()).ticket.assigneeId).toBe(leaver.id);
+        meanwhile = () => internalAdapter.deleteUser(leaver.id);
+        expect(await outcome(file(key))).toBe("INVALID_ASSIGNEE");
+        const { items } = await auth.api.listHelpdeskTickets({ query: { contactId }, headers });
+        expect(items.map(({ assigneeId }) => assigneeId)).toEqual(items.map(() => null));
+      });
+    }
 
     test.if(respell("a", name, generateId) !== null)(
       "another spelling of an id does the same as the stored one",

@@ -118,20 +118,37 @@ export function createHelpdeskService(deps: ServiceDeps) {
   }
 
   /**
-   * What the token opens, or null. If its contact belongs to an account, the account must still
-   * have the address that the token was issued for. It is read each time: whoever changes it, and
-   * whether or not we hear of it, the token ends with that write.
+   * The address that whoever the contact belongs to has now, or null if nobody can tell. An
+   * account is read each time: it does not matter who changes it, and whether we hear of it.
    */
+  async function currentAddress(
+    scope: HelpdeskScope,
+    contact: Contact,
+  ): Promise<Pick<Contact, "email" | "emailVerified"> | null> {
+    if (contact.userId) {
+      const account = await deps.findAccount(contact.userId);
+      return (
+        account && {
+          email: normalizeEmail(account.email),
+          emailVerified: account.emailVerified,
+        }
+      );
+    }
+    // A visitor is who has this address. The contact of an account that was deleted keeps its own
+    // identity: the account may have left the address before, and there is nobody to ask any more.
+    const identityKey = await emailIdentityKey(contact.email);
+    const visitor = await repository.contacts.findByIdentityKey(scope, identityKey);
+    return visitor?.id === contact.id ? contact : null;
+  }
+
+  /** What the token opens. Null once its contact has another address than it was issued for. */
   async function accessFromHash(tokenHash: string): Promise<HelpdeskAccess | null> {
     const record = await repository.accessTokens.findByHash(tokenHash);
     if (!record || record.expiresAt.getTime() <= Date.now()) return null;
     const { scope, contactId, ticketId } = record;
     const contact = await repository.contacts.findById(scope, contactId);
     if (!contact || contact.deletedAt) return null;
-    if (contact.userId) {
-      const account = await deps.findAccount(contact.userId);
-      if (!account || normalizeEmail(account.email) !== contact.email) return null;
-    }
+    if ((await currentAddress(scope, contact))?.email !== contact.email) return null;
     return { scope, actor: { type: "customer", contactId, ticketId }, tokenHash };
   }
 
@@ -155,16 +172,18 @@ export function createHelpdeskService(deps: ServiceDeps) {
     });
   }
 
-  /** Takes over a new address of the account. False if the contact's account does not exist. */
+  /** Takes over a new address of the account. False if nobody can tell which one is right. */
   async function followAddress(scope: HelpdeskScope, contact: Contact): Promise<boolean> {
-    if (!contact.userId) return true;
-    const account = await deps.findAccount(contact.userId);
-    if (!account) return false;
-    const email = normalizeEmail(account.email);
-    if (email !== contact.email) {
-      await followAccount(scope, contact, { email, emailVerified: account.emailVerified });
+    for (let latest: Contact | null = contact, tries = 1; latest && tries <= 5; tries++) {
+      const current = await currentAddress(scope, latest);
+      if (!current) return false;
+      const { email, emailVerified } = current;
+      if (email === latest.email) return true;
+      if (await followAccount(scope, latest, { email, emailVerified })) return true;
+      // Somebody else changed the contact, perhaps to an address that is old by now as well.
+      latest = await repository.contacts.findById(scope, contact.id);
     }
-    return true;
+    return false;
   }
 
   /** Locks the contact: a token must not appear after its contact's tokens were deleted. */
@@ -349,7 +368,7 @@ export function createHelpdeskService(deps: ServiceDeps) {
           ? keyOfActor
           : await toSenderKey(scope, sender, idempotencyKey);
 
-      return idempotent(
+      const filed = idempotent(
         idempotencyKey,
         async () => {
           // 0.0.2 used the key of the contact for mail too.
@@ -445,9 +464,10 @@ export function createHelpdeskService(deps: ServiceDeps) {
               emit(messageEvent(actor, message, ticket.id));
               return { ticket, conversation, accessToken };
             });
-          return checkAssignee(assigneeId, withCounter(scope, attempt));
+          return withCounter(scope, attempt);
         },
       );
+      return checkAssignee(assigneeId, filed);
     },
 
     getTicket: (access: HelpdeskAccess, ticketId: string) => loadTicket(access, ticketId),
@@ -684,7 +704,7 @@ export function createHelpdeskService(deps: ServiceDeps) {
     async issueAccessToken(scope: HelpdeskScope, ticketId: string): Promise<string> {
       const found = await repository.tickets.findById(scope, ticketId);
       const contact = found && (await repository.contacts.findById(scope, found.contactId));
-      // A token for the address that the account had before would open nothing.
+      // A token for an address that the account had before would open nothing.
       if (contact && !(await followAddress(scope, contact))) {
         throw new HelpdeskError("CONTACT_NOT_FOUND");
       }

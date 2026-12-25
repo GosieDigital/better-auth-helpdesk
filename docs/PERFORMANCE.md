@@ -51,8 +51,8 @@ What the numbers say:
 
 - Each request with a session reads the user's row once more, by its primary key, because the copy in a session can be stale.
   That costs about as much as the line "find ticket: bare adapter". The table is from before this read was added.
-- A request with an access token reads the contact, and the account if it has one, by their primary keys, and sending a
-  message does so twice.
+- A request with an access token reads the contact and its account, or without an account the contact's identity, each by an
+  index. Sending a message does so twice.
 - Changing a user in Better Auth looks up their contacts by an index.
 - Restricting an agent to assigned tickets costs nothing measurable. `ticket:read-team` adds two queries to each request,
   one for the memberships and one for the teams.
