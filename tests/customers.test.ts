@@ -79,6 +79,38 @@ describe("customers", () => {
     }
   });
 
+  test("a customer's message has exactly the allow-listed fields, in the list and after sending", async () => {
+    const { json: created } = await submit();
+    const conversationId = created.conversation.id as string;
+    for (const visibility of ["public", "internal"] as const) {
+      await auth.api.sendHelpdeskMessage({
+        body: { conversationId, body: visibility, visibility },
+        headers: agent.headers,
+      });
+    }
+    const headers = withToken(created.accessToken);
+    const sent = await http(auth, "POST", "/helpdesk/customer/message/send", {
+      headers,
+      body: { conversationId, body: "Thanks!" },
+    });
+    const listed = await http(
+      auth,
+      "GET",
+      `/helpdesk/customer/message/list?conversationId=${conversationId}`,
+      { headers },
+    );
+    expect(listed.json.items.map(({ body }: { body: string }) => body)).toEqual([
+      "It is late",
+      "public",
+      "Thanks!",
+    ]);
+    for (const message of [sent.json.message, ...listed.json.items]) {
+      expect(Object.keys(message).sort()).toEqual(
+        ["authorType", "body", "conversationId", "createdAt", "id"].sort(),
+      );
+    }
+  });
+
   test("a token opens its own ticket and nothing else, even for the same address", async () => {
     const first = (await submit("same@example.com")).json;
     const second = (await submit("same@example.com")).json;
