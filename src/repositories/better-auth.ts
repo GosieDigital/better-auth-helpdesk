@@ -6,7 +6,7 @@ import type { HelpdeskEvent } from "../events/events.js";
 import { decodeCursor, encodeCursor } from "../shared/cursor.js";
 import { isDeadlock } from "../shared/deadlock.js";
 import { isMalformedValue } from "../shared/ids.js";
-import type { HelpdeskRepository, OutboxRecord } from "./contract.js";
+import type { ContactGuard, HelpdeskRepository, OutboxRecord } from "./contract.js";
 
 export const MODELS = {
   contact: "helpdeskContact",
@@ -45,6 +45,55 @@ function build(
   runTransaction: RunTransaction | null,
 ): HelpdeskRepository {
   const paginate = createPaginate(db);
+  /**
+   * Hands over the ids of all matching rows, 100 at a time, so that the writes can name them. A
+   * write that finds its rows itself also locks the gaps between them on MySQL, and others wait.
+   * There, the first read of a transaction decides what all later ones see. So take every lock
+   * before you call this. It always goes on after the last id: rows that somebody else has deleted
+   * since that first read are still found, and looking for "the next ones" would never end.
+   */
+  async function eachIds(
+    model: string,
+    where: Where[],
+    work: (ids: string[]) => Promise<unknown>,
+  ): Promise<void> {
+    let last: string | undefined;
+    do {
+      const rows = await db.findMany<Row>({
+        model,
+        where: last ? [...where, { ...is("id", last), operator: "gt" }] : where,
+        sortBy: { field: "id", direction: "asc" },
+        limit: BATCH,
+        select: ["id"],
+      });
+      const ids = rows.map((row) => String(row.id));
+      if (ids.length > 0) await work(ids);
+      last = ids[BATCH - 1];
+    } while (last);
+  }
+  const allIds = async (model: string, where: Where[]) => {
+    const all: string[] = [];
+    await eachIds(model, where, async (ids) => all.push(...ids));
+    return all;
+  };
+  const removeAll = (
+    scope: HelpdeskScope,
+    model: string,
+    where: Where,
+    before?: (ids: string[]) => Promise<unknown>,
+  ) =>
+    eachIds(model, [...scopeWhere(scope), where], async (ids) => {
+      await before?.(ids);
+      await db.deleteMany({ model, where: [...scopeWhere(scope), isIn("id", ids)] });
+    });
+  const guarded = (scope: HelpdeskScope, id: string, guard: ContactGuard = {}): Where[] => {
+    const where = activeContact(scope, id);
+    for (const field of ["version", "identityKey"] as const) {
+      const value = guard[field];
+      if (value !== undefined) where.push(is(field, value));
+    }
+    return where;
+  };
   const repository: HelpdeskRepository = {
     capabilities: { transactions },
     transaction: (work) => (runTransaction ? runTransaction(work) : work(repository)),
@@ -98,13 +147,16 @@ function build(
         });
         return row && toTicket(row);
       },
-      async reassignContact(scope, fromId, toId) {
-        await db.updateMany({
-          model: MODELS.ticket,
-          where: [...scopeWhere(scope), is("contactId", fromId)],
-          update: { contactId: toId },
-        });
-      },
+      idsByContact: (scope, contactId) =>
+        allIds(MODELS.ticket, [...scopeWhere(scope), is("contactId", contactId)]),
+      reassignContact: (scope, fromId, toId) =>
+        eachIds(MODELS.ticket, [...scopeWhere(scope), is("contactId", fromId)], (ids) =>
+          db.updateMany({
+            model: MODELS.ticket,
+            where: [...scopeWhere(scope), isIn("id", ids), is("contactId", fromId)],
+            update: { contactId: toId },
+          }),
+        ),
       async listUnnumbered(limit) {
         const page = await paginate(
           MODELS.ticket,
@@ -208,14 +260,9 @@ function build(
       },
       findById: (scope, id) => findOne(db, MODELS.contact, scope, "id", id, toContact),
       async lock(scope, id, guard) {
-        const where = activeContact(scope, id);
-        for (const field of ["version", "identityKey"] as const) {
-          const value = guard?.[field];
-          if (value !== undefined) where.push(is(field, value));
-        }
         const row = await db.incrementOne<Row>({
           model: MODELS.contact,
-          where,
+          where: guarded(scope, id, guard),
           // Writes what is there. A new `version` would tell whoever sees the contact that
           // something was filed for it.
           increment: {},
@@ -223,6 +270,12 @@ function build(
         });
         return row && toContact(row);
       },
+      hold: async (scope, id, guard) =>
+        (await db.updateMany({
+          model: MODELS.contact,
+          where: guarded(scope, id, guard),
+          update: { deletedAt: null },
+        })) > 0,
       async update(scope, id, patch, { version }) {
         const row = await db.incrementOne<Row>({
           model: MODELS.contact,
@@ -234,11 +287,13 @@ function build(
       },
       async markMerged(scope, id, targetId, now) {
         // Earlier ones first, so that no tombstone ever points to another.
-        await db.updateMany({
-          model: MODELS.contact,
-          where: [...scopeWhere(scope), is("mergedIntoId", id)],
-          update: { mergedIntoId: targetId },
-        });
+        await eachIds(MODELS.contact, [...scopeWhere(scope), is("mergedIntoId", id)], (ids) =>
+          db.updateMany({
+            model: MODELS.contact,
+            where: [...scopeWhere(scope), isIn("id", ids)],
+            update: { mergedIntoId: targetId },
+          }),
+        );
         await db.updateMany({
           model: MODELS.contact,
           where: activeContact(scope, id),
@@ -253,63 +308,54 @@ function build(
           update: { ...nobody, identityKey: `deleted:${id}`, deletedAt: now },
         });
         if (count === 0) return null;
-        return db.updateMany({
-          model: MODELS.contact,
-          where: [...scopeWhere(scope), is("mergedIntoId", id)],
-          update: { ...nobody, deletedAt: now },
+        let merged = 0;
+        await eachIds(MODELS.contact, [...scopeWhere(scope), is("mergedIntoId", id)], (ids) => {
+          merged += ids.length;
+          return db.updateMany({
+            model: MODELS.contact,
+            where: [...scopeWhere(scope), isIn("id", ids)],
+            update: { ...nobody, deletedAt: now },
+          });
         });
+        return merged;
       },
-      async erase(scope, id) {
-        const mine = [...scopeWhere(scope), is("contactId", id)];
-        // Plain updates, before any read: they lock the contact against new tickets, and its
-        // tickets against new messages. On MySQL, a read would also fix what later reads can
-        // see, and miss a message that is committed while we wait for the lock.
+      async erase(scope, id, ticketIds) {
+        const where = scopeWhere(scope);
         const count = await db.updateMany({
           model: MODELS.contact,
-          where: [...scopeWhere(scope), is("id", id), is("mergedIntoId", null)],
+          where: [...where, is("id", id), is("mergedIntoId", null)],
           update: { deletedAt: new Date() },
         });
         if (count === 0) return null;
-        await db.updateMany({
-          model: MODELS.ticket,
-          where: mine,
-          update: { updatedAt: new Date() },
-        });
-        const idsOf = async (model: string, where: Where[]) =>
-          (await db.findMany<Row>({ model, where, limit: BATCH })).map((row) => String(row.id));
-        await db.deleteMany({ model: MODELS.accessToken, where: mine });
-        for (;;) {
-          const tickets = await idsOf(MODELS.ticket, mine);
-          if (tickets.length === 0) break;
-          const ofTickets = [...scopeWhere(scope), isIn("ticketId", tickets)];
-          for (;;) {
-            const conversations = await idsOf(MODELS.conversation, ofTickets);
-            if (conversations.length === 0) break;
-            await db.deleteMany({
-              model: MODELS.message,
-              where: [...scopeWhere(scope), isIn("conversationId", conversations)],
-            });
-            await db.deleteMany({
-              model: MODELS.conversation,
-              where: [...scopeWhere(scope), isIn("id", conversations)],
-            });
-          }
-          // Tokens issued for an earlier contact of the ticket.
-          await db.deleteMany({ model: MODELS.accessToken, where: ofTickets });
-          await db.deleteMany({
+        // Whoever writes to a ticket locks it. Wait for them, or their message would stay behind.
+        const wait = (rows: Where) =>
+          db.updateMany({
             model: MODELS.ticket,
-            where: [...scopeWhere(scope), isIn("id", tickets)],
+            where: [...where, rows],
+            update: { updatedAt: new Date() },
+          });
+        if (!ticketIds) await wait(is("contactId", id));
+        for (let at = 0; ticketIds && at < ticketIds.length; at += BATCH) {
+          await wait(isIn("id", ticketIds.slice(at, at + BATCH)));
+        }
+        // The first read, now that everything is locked.
+        const merged = await allIds(MODELS.contact, [...where, is("mergedIntoId", id)]);
+        const known = new Set(ticketIds);
+        // 0.0.2 leaves tickets and tokens with a merged contact.
+        for (const contactId of ticketIds ? [...merged, id] : [id]) {
+          const tickets = await allIds(MODELS.ticket, [...where, is("contactId", contactId)]);
+          if (ticketIds && tickets.some((ticket) => !known.has(ticket))) return -1;
+          await removeAll(scope, MODELS.accessToken, is("contactId", contactId));
+          await removeAll(scope, MODELS.ticket, is("contactId", contactId), async (ids) => {
+            await removeAll(scope, MODELS.conversation, isIn("ticketId", ids), (conversations) =>
+              removeAll(scope, MODELS.message, isIn("conversationId", conversations)),
+            );
+            await removeAll(scope, MODELS.accessToken, isIn("ticketId", ids));
           });
         }
-        const merged = await db.deleteMany({
-          model: MODELS.contact,
-          where: [...scopeWhere(scope), is("mergedIntoId", id)],
-        });
-        await db.deleteMany({
-          model: MODELS.contact,
-          where: [...scopeWhere(scope), is("id", id)],
-        });
-        return merged;
+        await removeAll(scope, MODELS.contact, is("mergedIntoId", id));
+        await db.deleteMany({ model: MODELS.contact, where: [...where, is("id", id)] });
+        return merged.length;
       },
       async listByUser(userId) {
         const all: { scope: HelpdeskScope; contact: Contact }[] = [];
@@ -378,12 +424,8 @@ function build(
           where: [...scopeWhere(scope), is("ticketId", ticketId)],
         });
       },
-      async deleteByContact(scope, contactId) {
-        await db.deleteMany({
-          model: MODELS.accessToken,
-          where: [...scopeWhere(scope), is("contactId", contactId)],
-        });
-      },
+      deleteByContact: (scope, contactId) =>
+        removeAll(scope, MODELS.accessToken, is("contactId", contactId)),
     },
 
     outbox: {
@@ -465,12 +507,19 @@ function build(
     },
 
     async forgetUser(userId) {
+      // Not in a transaction, so that each look sees what is committed by then.
       for (const [model, field] of [
         [MODELS.contact, "userId"],
         [MODELS.ticket, "assigneeId"],
         [MODELS.message, "authorUserId"],
       ] as const) {
-        await db.updateMany({ model, where: [is(field, userId)], update: { [field]: null } });
+        await eachIds(model, [is(field, userId)], (ids) =>
+          db.updateMany({
+            model,
+            where: [isIn("id", ids), is(field, userId)],
+            update: { [field]: null },
+          }),
+        );
       }
     },
   };

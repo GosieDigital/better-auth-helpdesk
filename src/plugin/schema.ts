@@ -73,6 +73,8 @@ export const helpdeskSchema = {
       { fields: ["scopeKey", "updatedAt"] },
       { fields: ["scopeKey", "contactId"] },
       { fields: ["scopeKey", "assigneeId"] },
+      { fields: ["contactId"] },
+      { fields: ["assigneeId"] },
       // None on `teamId`: on MySQL it is a TEXT column since 0.0.1, which cannot be indexed.
     ],
   },
@@ -84,7 +86,11 @@ export const helpdeskSchema = {
       channel: required,
       createdAt: date,
     },
-    indexes: [{ fields: ["scopeKey", "ticketId"] }],
+    indexes: [
+      { fields: ["scopeKey", "ticketId"] },
+      { fields: ["ticketId"] },
+      { fields: ["contactId"] },
+    ],
   },
   [MODELS.message]: {
     fields: {
@@ -101,7 +107,12 @@ export const helpdeskSchema = {
       dedupeKey: { ...required, unique: true },
       createdAt: date,
     },
-    indexes: [{ fields: ["scopeKey", "conversationId", "createdAt"] }],
+    indexes: [
+      { fields: ["scopeKey", "conversationId", "createdAt"] },
+      { fields: ["conversationId"] },
+      { fields: ["authorContactId"] },
+      { fields: ["authorUserId"] },
+    ],
   },
   [MODELS.accessToken]: {
     fields: {
@@ -112,7 +123,11 @@ export const helpdeskSchema = {
       expiresAt: date,
       createdAt: date,
     },
-    indexes: [{ fields: ["scopeKey", "ticketId"] }],
+    indexes: [
+      { fields: ["scopeKey", "ticketId"] },
+      { fields: ["ticketId"] },
+      { fields: ["contactId"] },
+    ],
   },
   [MODELS.outbox]: {
     fields: {

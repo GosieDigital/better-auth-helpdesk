@@ -136,7 +136,7 @@ async function userContact(
     const account = await findUser(user.id);
     if (account) return account;
     // Its deletion may have come before the contact, which nobody could merge or change then.
-    await repository.transaction((tx) => tx.forgetUser(user.id));
+    await repository.forgetUser(user.id);
     throw new HelpdeskError("HELPDESK_UNAUTHORIZED");
   };
   const find = async () => {

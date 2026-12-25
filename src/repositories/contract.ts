@@ -53,6 +53,11 @@ export interface HelpdeskRepository {
     ): Promise<Ticket | null>;
     /** Moves every ticket of one contact to another. Changes neither `version` nor `updatedAt`. */
     reassignContact(scope: HelpdeskScope, fromId: string, toId: string): Promise<void>;
+    /**
+     * The ids of all tickets of a contact. Optional, and only asked if there is a `contacts.hold`:
+     * then `contacts.erase` gets them. Implement the three together, or none.
+     */
+    idsByContact?(scope: HelpdeskScope, contactId: string): Promise<string[]>;
     /** *System.* Tickets without a number, oldest first. */
     listUnnumbered(limit: number): Promise<{ scope: HelpdeskScope; id: string }[]>;
     /** Returns false if there is no such ticket, or if it has a number already. */
@@ -107,6 +112,19 @@ export interface HelpdeskRepository {
      */
     lock(scope: HelpdeskScope, id: string, guard?: ContactGuard): Promise<Contact | null>;
     /**
+     * Locks the contact as `lock` does, until the transaction ends, and says only whether it did:
+     * false under the conditions under which `lock` returns null. They are those of the row as it
+     * is after any wait, so put them into the statement that locks.
+     *
+     * Must not read, neither before nor after. On MySQL, the first plain read of a transaction
+     * fixes what all later ones see, and the caller has more locks to wait for. If you count the
+     * rows that an update found, count those that matched, not those that changed.
+     *
+     * Optional. Without it, merging uses `lock`, and merging and erasing find the tickets by their
+     * contact, as in 0.0.3. That is correct, and may make others wait on MySQL.
+     */
+    hold?(scope: HelpdeskScope, id: string, guard?: ContactGuard): Promise<boolean>;
+    /**
      * Atomically applies `patch` and increments `version`. Null under the conditions of `lock`, or
      * if `version` is another one. Throws if another contact has the `identityKey`.
      */
@@ -131,9 +149,13 @@ export interface HelpdeskRepository {
      * in them. Returns how many had been merged into it, or null if it does not exist or is
      * merged itself. Do not rely on cascading foreign
      * keys, and lock the tickets before you look for their messages: some may be on their way.
-     * Tickets that are still with a merged contact are not covered: move them first.
+     * Without `ticketIds`, tickets that are still with a merged contact are not covered.
+     *
+     * `ticketIds` are those of the contact and of all merged into it, read before the transaction.
+     * Only given if there are `hold` and `idsByContact`. Lock these, then read which tickets there
+     * are: return -1 if one is not among them. The caller rolls back and reads again.
      */
-    erase(scope: HelpdeskScope, id: string): Promise<number | null>;
+    erase(scope: HelpdeskScope, id: string, ticketIds?: readonly string[]): Promise<number | null>;
     findByIdentityKey(scope: HelpdeskScope, identityKey: string): Promise<Contact | null>;
     /**
      * *System.* Every contact with this `userId`, in all scopes. Optional: without it, the contacts

@@ -4,7 +4,7 @@ import type { BetterAuthOptions } from "better-auth";
 import { getMigrations } from "better-auth/db/migration";
 import { createPool } from "mysql2/promise";
 import { Pool } from "pg";
-import { multiTenant, type Version } from "./options.js";
+import { multiTenant, NEW_INDEXES, type Version } from "./options.js";
 import { fill, verify, verifyFresh } from "./suite.js";
 
 // Better Auth's own migration. Run by scripts/upgrade.sh.
@@ -24,7 +24,12 @@ for (const [name, database] of databases) {
     const migrations = (version: Version) => getMigrations(multiTenant(version, database));
     await (await migrations("published")).runMigrations();
     const before = await fill(() => database);
-    await (await migrations("current")).runMigrations();
+    const planned = await migrations("current");
+    if (process.env.PUBLISHED_VERSION === "0.0.3") {
+      expect([planned.toBeCreated, planned.toBeAdded]).toEqual([[], []]);
+      expect(planned.toBeAddedIndexes.map(({ name }) => name).sort()).toEqual(NEW_INDEXES);
+    }
+    await planned.runMigrations();
     const pending = await migrations("current");
     expect([pending.toBeCreated, pending.toBeAdded, pending.toBeAddedIndexes]).toEqual([
       [],

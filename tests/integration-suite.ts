@@ -10,6 +10,7 @@ import { createBetterAuthRepository } from "../src/repositories/better-auth.js";
 import { sha256 } from "../src/shared/crypto.js";
 import { codeOf, http, respell, signUp } from "./harness.js";
 import { integrationOptions } from "./integration-options.js";
+import { legacyRepository } from "./legacy-repository.js";
 import { repositoryContract } from "./repository-contract.js";
 
 /** What must hold on a real database server, where requests truly run at the same time. */
@@ -25,11 +26,23 @@ export function integrationSuite(
   const times = <T>(count: number, run: (index: number) => Promise<T>) =>
     Promise.all(Array.from({ length: count }, (_, index) => run(index)));
 
+  /**
+   * The schema leaves out our tables if there is a custom repository, but those here still use them.
+   * An adapter takes over the schema of the instance that was created last.
+   */
+  const usable = async (auth: ReturnType<typeof instance>) => {
+    await auth.$context;
+    await repository();
+  };
+
   repositoryContract(name, repository);
 
   describe(`integration: ${name}`, () => {
+    const instanceScope = { type: "instance", id: "default" } as const;
+
     async function setup(options?: HelpdeskOptions) {
       const auth = instance(options);
+      if (options?.repository) await usable(auth);
       const { headers } = await signUp(auth, `${crypto.randomUUID()}@example.com`);
       const { contact } = await auth.api.createHelpdeskContact({
         body: { email: "c@example.com" },
@@ -222,8 +235,8 @@ export function integrationSuite(
     });
 
     /** Another customer with tickets, and what it takes to look at them. */
-    async function desk() {
-      const context = await setup();
+    async function desk(options?: HelpdeskOptions) {
+      const context = await setup(options);
       const { auth, headers } = context;
       const { api } = auth;
       const contact = async () =>
@@ -526,6 +539,84 @@ export function integrationSuite(
       }
     });
 
+    test("whoever files for a contact that is being erased waits, and is a new contact then", async () => {
+      const store = await repository();
+      const { api, contact } = await desk();
+      const { id: contactId, email } = await contact();
+      const file = () => api.ingestHelpdeskTicket({ body: { email, subject: "Late", body: "B" } });
+      await file();
+      const ticketIds = await store.tickets.idsByContact?.(instanceScope, contactId);
+      const erased = Promise.withResolvers<void>();
+      const erasing = store.transaction(async (tx) => {
+        await tx.contacts.erase(instanceScope, contactId, ticketIds);
+        erased.resolve();
+        await Bun.sleep(name.includes("SQLite") ? 0 : 200);
+      });
+      await (name.includes("SQLite") ? erasing : erased.promise);
+      const { ticket, conversation } = await file();
+      await erasing;
+      expect(ticket.contactId).not.toBe(contactId);
+      expect(await store.tickets.findById(instanceScope, ticket.id)).toEqual(ticket);
+      const page = { conversationId: conversation.id, limit: 5, order: "asc" } as const;
+      expect((await store.messages.list(instanceScope, page)).items).toHaveLength(1);
+      expect(await store.contacts.findById(instanceScope, contactId)).toBeNull();
+    });
+
+    test("a visitor files without pause while they are erased, merged and changed", async () => {
+      const store = await repository();
+      const { api, headers, contact } = await desk();
+      const adapter = (await instance().$context).adapter;
+      type Filed = Awaited<ReturnType<typeof api.ingestHelpdeskTicket>>;
+      for (let round = 0; round < 25; round++) {
+        const { id: contactId, email } = await contact();
+        const { id: targetId } = await contact();
+        const filed: Filed[] = [];
+        let done = false;
+        const visitor = async () => {
+          while (!done) {
+            filed.push(
+              await api.ingestHelpdeskTicket({
+                body: { email, subject: "S", body: "B", issueAccessToken: true },
+              }),
+            );
+          }
+        };
+        const visitors = [visitor(), visitor()];
+        const change = [
+          () => api.deleteHelpdeskContact({ body: { contactId, mode: "erase" }, headers }),
+          () => api.mergeHelpdeskContacts({ body: { sourceId: contactId, targetId }, headers }),
+          () =>
+            api.updateHelpdeskContact({
+              body: { contactId, email: `${crypto.randomUUID()}@example.com` },
+              headers,
+            }),
+        ][round % 3];
+        await Bun.sleep(5);
+        await change?.();
+        done = true;
+        await Promise.all(visitors);
+        for (const { ticket, conversation, accessToken } of filed) {
+          const found = await store.tickets.findById(instanceScope, ticket.id);
+          const thread = await store.conversations.findById(instanceScope, conversation.id);
+          const page = { conversationId: conversation.id, limit: 5, order: "asc" } as const;
+          const { items } = await store.messages.list(instanceScope, page);
+          // All of it, or nothing.
+          expect([thread !== null, items.length]).toEqual([found !== null, found ? 1 : 0]);
+          if (found) {
+            const owner = await store.contacts.findById(instanceScope, found.contactId);
+            expect(owner?.mergedIntoId).toBeNull();
+          }
+          // Only an erasure takes a ticket away, and only from the contact it was about.
+          if (!found) expect([round % 3, ticket.contactId]).toEqual([0, contactId]);
+          const token = await adapter.findOne<{ contactId: string }>({
+            model: "helpdeskAccessToken",
+            where: [{ field: "tokenHash", value: await sha256(accessToken ?? "") }],
+          });
+          if (token) expect(found?.contactId).toBe(String(token.contactId));
+        }
+      }
+    }, 60_000);
+
     test("erasing leaves nothing of 1,000 tickets, nor of messages on their way", async () => {
       const { api, headers, contact, file, count } = await desk();
       const store = await repository();
@@ -757,6 +848,308 @@ export function integrationSuite(
         expect(await store.conversations.findById(scope, conversationId)).toEqual(
           left ? expect.anything() : null,
         );
+      }
+    });
+
+    /**
+     * Runs `operation` while `writer` has written and not yet committed. SQLite has one connection,
+     * so nothing can happen in the middle of a transaction there.
+     */
+    async function during<T>(
+      writer: (tx: Awaited<ReturnType<typeof repository>>) => Promise<T>,
+      operation: () => Promise<unknown>,
+    ): Promise<T> {
+      const store = await repository();
+      const written = Promise.withResolvers<void>();
+      const writing = store.transaction(async (tx) => {
+        const result = await writer(tx as Awaited<ReturnType<typeof repository>>);
+        written.resolve();
+        await Bun.sleep(name.includes("SQLite") ? 0 : 200);
+        return result;
+      });
+      await (name.includes("SQLite") ? writing : written.promise);
+      await operation();
+      return writing;
+    }
+    const token = (ticketId: string, contactId: string) => ({
+      tokenHash: crypto.randomUUID(),
+      ticketId,
+      contactId,
+      expiresAt: new Date(Date.now() + 60_000),
+    });
+    /** A ticket with everything in it, written like by a visitor's request. */
+    const filing = (contactId: string) => async (tx: Awaited<ReturnType<typeof repository>>) => {
+      const createdAt = new Date();
+      if (!(await tx.contacts.lock(instanceScope, contactId))) throw new Error("gone");
+      const number = (await tx.counters.next(instanceScope)) as number;
+      const ticket = await tx.tickets.create(instanceScope, {
+        number,
+        contactId,
+        subject: "Late",
+        status: "open",
+        priority: "normal",
+        assigneeId: null,
+        teamId: null,
+        version: 1,
+        createdAt,
+        updatedAt: createdAt,
+        closedAt: null,
+        dedupeKey: crypto.randomUUID(),
+      });
+      const { id: conversationId } = await tx.conversations.create(instanceScope, {
+        ticketId: ticket.id,
+        contactId,
+        channel: "late",
+        createdAt,
+      });
+      const issued = token(ticket.id, contactId);
+      await tx.accessTokens.create(instanceScope, issued);
+      return { ticketId: ticket.id, conversationId, tokenHash: issued.tokenHash };
+    };
+
+    // Without `hold`, the contacts are locked and moved as in 0.0.3, and no list of ids is used.
+    const legacy = async () =>
+      legacyRepository((await instance().$context).adapter as unknown as DBAdapter);
+    for (const [kind, stored] of [
+      ["own repository", repository],
+      ["repository of 0.0.3", legacy],
+      [
+        "repository of 0.0.3 that lists ids, without `hold`",
+        async () => {
+          const own = await legacy();
+          const idsByContact = () => Promise.reject(new Error("must not be asked"));
+          return { ...own, tickets: { ...own.tickets, idsByContact } };
+        },
+      ],
+      [
+        "repository of 0.0.3 with `hold`, without a list of ids",
+        async () => {
+          const own = await legacy();
+          const withHold = (it: HelpdeskRepository, from: HelpdeskRepository) => ({
+            ...it,
+            contacts: { ...it.contacts, hold: from.contacts.hold },
+          });
+          return {
+            ...withHold(own, await repository()),
+            transaction: (work) =>
+              own.transaction((tx) =>
+                work({
+                  ...tx,
+                  contacts: {
+                    ...tx.contacts,
+                    // Under the conditions of `lock`, which may only be asked for a yes or no here.
+                    hold: async (...input) => (await tx.contacts.lock(...input)) !== null,
+                  },
+                }),
+              ),
+          };
+        },
+      ],
+    ] as [string, () => Promise<HelpdeskRepository>][]) {
+      const options = async (): Promise<HelpdeskOptions | undefined> =>
+        stored === repository ? undefined : { repository: await stored() };
+      for (const mode of ["anonymize", "erase"] as const) {
+        for (const late of ["first", "middle", "last"] as const) {
+          test(`${kind}: ${mode} covers a chain of merges with what 0.0.2 left at each of them, a reply on its way: ${late}`, async () => {
+            const store = await stored();
+            const { api, headers, contact, file, merge } = await desk(await options());
+            const chain = {
+              first: await contact(),
+              middle: await contact(),
+              last: await contact(),
+            };
+            const tickets = { first: "", middle: "", last: "" };
+            const conversations: string[] = [];
+            const tokens: string[] = [];
+            await merge(chain.first.id, chain.middle.id);
+            await merge(chain.middle.id, chain.last.id);
+            // Each step moves everything that is there, so the last one stays where it belongs.
+            for (const at of ["first", "middle", "last"] as const) {
+              const { ticket, conversation } = await file(chain.last.id);
+              await store.tickets.reassignContact(instanceScope, chain.last.id, chain[at].id);
+              const issued = token(ticket.id, chain[at].id);
+              await store.accessTokens.create(instanceScope, issued);
+              tickets[at] = ticket.id;
+              conversations.push(conversation.id);
+              tokens.push(issued.tokenHash);
+            }
+            const reply = await during(
+              async (tx) => {
+                await tx.tickets.update(instanceScope, tickets[late], {});
+                const { id } = await tx.conversations.create(instanceScope, {
+                  ticketId: tickets[late],
+                  contactId: chain[late].id,
+                  channel: "late",
+                  createdAt: new Date(),
+                });
+                await tx.messages.create(instanceScope, {
+                  conversationId: id,
+                  authorType: "contact",
+                  authorUserId: null,
+                  authorContactId: chain[late].id,
+                  visibility: "public",
+                  body: "Late",
+                  createdAt: new Date(),
+                  dedupeKey: crypto.randomUUID(),
+                });
+                return id;
+              },
+              () =>
+                api.deleteHelpdeskContact({ body: { contactId: chain.last.id, mode }, headers }),
+            );
+            conversations.push(reply);
+            const left = mode === "erase" ? 0 : 1;
+            for (const hash of tokens) expect(await store.accessTokens.findByHash(hash)).toBeNull();
+            for (const id of Object.values(tickets)) {
+              expect((await store.tickets.findById(instanceScope, id)) !== null).toBe(left === 1);
+            }
+            for (const conversationId of conversations) {
+              const page = { conversationId, limit: 5, order: "asc" } as const;
+              expect((await store.messages.list(instanceScope, page)).items).toHaveLength(left);
+              const found = await store.conversations.findById(instanceScope, conversationId);
+              expect(found !== null).toBe(left === 1);
+            }
+            for (const { id } of Object.values(chain)) {
+              const found = await store.contacts.findById(instanceScope, id);
+              expect(found?.email).toBe(left ? "" : undefined);
+            }
+          });
+        }
+
+        test(`${kind}: ${mode} takes a ticket along that is filed at that moment, with its token`, async () => {
+          const store = await stored();
+          const { api, headers, contact } = await desk(await options());
+          const [source, target] = [await contact(), await contact()];
+          await api.mergeHelpdeskContacts({
+            body: { sourceId: source.id, targetId: target.id },
+            headers,
+          });
+          const filed = await during(filing(target.id), () =>
+            api.deleteHelpdeskContact({ body: { contactId: target.id, mode }, headers }),
+          );
+          expect(await store.accessTokens.findByHash(filed.tokenHash)).toBeNull();
+          const found = await store.conversations.findById(instanceScope, filed.conversationId);
+          expect(found !== null).toBe(mode === "anonymize");
+        });
+      }
+
+      for (const position of ["first", "second"] as const) {
+        test(`${kind}: a merge takes a ticket along that is filed at that moment, source locked ${position}`, async () => {
+          const store = await stored();
+          const { contact, merge, count } = await desk(await options());
+          const [low, high] = [await contact(), await contact()].sort((a, b) =>
+            a.id < b.id ? -1 : 1,
+          ) as unknown as [{ id: string }, { id: string }];
+          const [source, target] = position === "first" ? [low, high] : [high, low];
+          const filed = await during(filing(source.id), () => merge(source.id, target.id));
+          expect(await count(source.id)).toBe(0);
+          expect((await store.tickets.findById(instanceScope, filed.ticketId))?.contactId).toBe(
+            target.id,
+          );
+          expect(await store.accessTokens.findByHash(filed.tokenHash)).toBeNull();
+        });
+      }
+    }
+
+    test("erasing covers more than 100 merged contacts, and more than 100 tickets of one of them", async () => {
+      const store = await repository();
+      const { api, headers, contact, file, merge } = await desk();
+      const [source, target, other] = [await contact(), await contact(), await contact()];
+      const kept = await file(other.id);
+      const tickets = await times(130, () => file(source.id));
+      await merge(source.id, target.id);
+      expect(
+        (await store.tickets.findById(instanceScope, tickets[129]?.ticket.id ?? ""))?.contactId,
+      ).toBe(target.id);
+      await store.tickets.reassignContact(instanceScope, target.id, source.id);
+      const more = await times(120, contact);
+      for (const { id } of more) await merge(id, target.id);
+      await api.deleteHelpdeskContact({ body: { contactId: target.id, mode: "erase" }, headers });
+      for (const { ticket } of tickets) {
+        expect(await store.tickets.findById(instanceScope, ticket.id)).toBeNull();
+      }
+      for (const { id } of [source, target, ...more]) {
+        expect(await store.contacts.findById(instanceScope, id)).toBeNull();
+      }
+      expect((await store.tickets.findById(instanceScope, kept.ticket.id))?.contactId).toBe(
+        other.id,
+      );
+    }, 60_000);
+
+    test("rows that somebody else deletes meanwhile do not keep a deletion from ending", async () => {
+      // On MySQL, a transaction still sees them after its first look, and never deletes any.
+      const store = await repository();
+      const { contact, file } = await desk();
+      const { id: contactId } = await contact();
+      const { ticket } = await file(contactId);
+      const issued = await times(220, async () => {
+        const mine = token(ticket.id, contactId);
+        await store.accessTokens.create(instanceScope, mine);
+        return mine.tokenHash;
+      });
+      const adapter = (await instance().$context).adapter as unknown as DBAdapter;
+      let deletions = 0;
+      const deleting = createBetterAuthRepository({
+        ...adapter,
+        transaction: (work) =>
+          adapter.transaction((trx) =>
+            work({
+              ...trx,
+              deleteMany: async (input) => {
+                // SQLite has one connection, and it is in use.
+                if (deletions++ === 0 && !name.includes("SQLite")) {
+                  await store.accessTokens.deleteByTicket(instanceScope, ticket.id);
+                }
+                if (deletions > 10) throw new Error("does not end");
+                return trx.deleteMany(input);
+              },
+            }),
+          ),
+      });
+      await deleting.transaction(async (tx) => {
+        await tx.contacts.hold?.(instanceScope, contactId);
+        await tx.accessTokens.deleteByContact(instanceScope, contactId);
+      });
+      for (const hash of issued) expect(await store.accessTokens.findByHash(hash)).toBeNull();
+    });
+
+    test("erasing starts again if a ticket is filed after it has looked, and gives up after five times", async () => {
+      const store = await repository();
+      const { auth, contact, headers } = await desk();
+      for (const [times, answer] of [
+        [4, "ok"],
+        [5, "CONTACT_CONFLICT"],
+      ] as const) {
+        const { id: contactId } = await contact();
+        let looks = 0;
+        const erasing = instance({
+          repository: {
+            ...store,
+            tickets: {
+              ...store.tickets,
+              idsByContact: async (scope, id) => {
+                const ids = (await store.tickets.idsByContact?.(scope, id)) ?? [];
+                if (looks++ < times) {
+                  await auth.api.createHelpdeskTicket({
+                    body: { contactId, subject: "S", body: "B" },
+                    headers,
+                  });
+                }
+                return ids;
+              },
+            },
+          },
+        });
+        await erasing.$context;
+        await repository();
+        const erase = erasing.api.deleteHelpdeskContact({
+          body: { contactId, mode: "erase" },
+          headers,
+        });
+        expect(await outcome(erase.then(() => "ok"))).toBe(answer);
+        expect(looks).toBe(5);
+        const left = await store.tickets.idsByContact?.(instanceScope, contactId);
+        expect(left).toHaveLength(answer === "ok" ? 0 : 5);
       }
     });
 
@@ -1403,10 +1796,127 @@ export function integrationSuite(
           });
         expect((await file()).ticket.assigneeId).toBe(leaver.id);
         meanwhile = () => internalAdapter.deleteUser(leaver.id);
-        expect(await outcome(file(key))).toBe("INVALID_ASSIGNEE");
+        const answer = await file(key).catch((error) => error.body.code as string);
         const { items } = await auth.api.listHelpdeskTickets({ query: { contactId }, headers });
         expect(items.map(({ assigneeId }) => assigneeId)).toEqual(items.map(() => null));
+        // A foreign key refuses them, and then nothing is stored.
+        if (typeof answer === "string")
+          expect([answer, items.length]).toEqual(["HELPDESK_UNAUTHORIZED", 2]);
+        else {
+          expect(answer.ticket.assigneeId).toBeNull();
+          expect(items.filter(({ id }) => id === answer.ticket.id)).toHaveLength(1);
+          expect(items).toHaveLength(3);
+        }
       });
+    }
+
+    for (const role of ["admin", "restricted"]) {
+      for (const point of [
+        "before the write",
+        "after the commit",
+        "after a commit whose answer is lost",
+        "never, the answer is lost",
+      ] as const) {
+        for (const key of [undefined, "same-key"]) {
+          test(`${role}, deleted ${point} of their ticket, key: ${key}`, async () => {
+            const own = await repository();
+            let meanwhile: (() => Promise<unknown>) | null = null;
+            const now = async () => {
+              const run = meanwhile;
+              meanwhile = null;
+              await run?.();
+            };
+            const lost = point.includes("lost");
+            const auth = instance({
+              agents: {
+                resolveRoles: ({ user }) => (user.name === "restricted" ? "restricted" : "admin"),
+              },
+              repository: {
+                ...own,
+                transaction: async (work) => {
+                  const armed = meanwhile !== null;
+                  if (point === "before the write") await now();
+                  const result = await own.transaction(work);
+                  if (point !== "before the write") await now();
+                  if (armed && lost) throw new Error("connection lost");
+                  return result;
+                },
+              },
+            });
+            await auth.$context;
+            await repository();
+            const root = await signUp(auth, `${crypto.randomUUID()}@example.com`);
+            const leaver = await signUp(
+              auth,
+              `${role === "admin" ? "a" : role}@${crypto.randomUUID()}.example.com`,
+            );
+            const { ticket } = await auth.api.ingestHelpdeskTicket({
+              body: { email: `${crypto.randomUUID()}@example.com`, subject: "S", body: "B" },
+            });
+            const { contactId, id: ticketId } = ticket;
+            await auth.api.assignHelpdeskTicket({
+              body: { ticketId, assigneeId: leaver.id },
+              headers: root.headers,
+            });
+            const file = () =>
+              auth.api.createHelpdeskTicket({
+                body: {
+                  contactId,
+                  subject: "Late",
+                  body: "Late",
+                  ...(key && { idempotencyKey: key }),
+                },
+                headers: leaver.headers,
+              });
+            const { internalAdapter } = await auth.$context;
+            const deleted = !point.startsWith("never");
+            meanwhile = async () => void (deleted && (await internalAdapter.deleteUser(leaver.id)));
+            const answer = await file().catch(
+              (error) => (error.body?.code ?? error.message) as string,
+            );
+            const stored = async () =>
+              (
+                await auth.api.listHelpdeskTickets({ query: { contactId }, headers: root.headers })
+              ).items.filter(({ subject }) => subject === "Late");
+            const late = await stored();
+            if (typeof answer !== "string") {
+              expect(late).toMatchObject([{ id: answer.ticket.id }]);
+              expect(answer.ticket.assigneeId).toBe(
+                role === "restricted" && !deleted ? leaver.id : null,
+              );
+            } else if (point === "before the write") {
+              expect([answer, late]).toEqual(["HELPDESK_UNAUTHORIZED", []]);
+            } else {
+              // Nobody can know that it is stored: without a key, or if they are gone.
+              expect([lost, !key || deleted, late.length]).toEqual([true, true, 1]);
+              expect(answer).toBe(deleted ? "HELPDESK_UNAUTHORIZED" : "connection lost");
+            }
+            if (deleted) {
+              const { items } = await auth.api.listHelpdeskTickets({
+                query: { contactId },
+                headers: root.headers,
+              });
+              expect(items.map(({ assigneeId }) => assigneeId)).toEqual(items.map(() => null));
+              for (const { id } of late) {
+                const { items: conversations } = await auth.api.listHelpdeskConversations({
+                  query: { ticketId: id },
+                  headers: root.headers,
+                });
+                const { items: messages } = await auth.api.listHelpdeskMessages({
+                  query: { conversationId: conversations[0]?.id as string },
+                  headers: root.headers,
+                });
+                expect(messages.map(({ authorUserId }) => authorUserId)).toEqual([null]);
+              }
+              expect(await file().catch((error) => error.status)).toBe("UNAUTHORIZED");
+              expect(await stored()).toHaveLength(late.length);
+            } else if (key) {
+              expect((await file()).ticket.id).toBe(late[0]?.id as string);
+              expect(await stored()).toHaveLength(1);
+            }
+          });
+        }
+      }
     }
 
     test.if(respell("a", name, generateId) !== null)(
@@ -1439,6 +1949,209 @@ export function integrationSuite(
         expect(await count(target.id)).toBe(0);
       },
     );
+
+    for (const [point, key] of [
+      ["before the write", undefined],
+      ["before the write", "same-key"],
+      ["after the commit", undefined],
+      ["after the commit", "same-key"],
+    ] as const) {
+      test(`an agent deleted ${point} of their reply, key: ${key}: stored once, a success, without them`, async () => {
+        const own = await repository();
+        let meanwhile: (() => Promise<unknown>) | null = null;
+        const now = async () => {
+          const run = meanwhile;
+          meanwhile = null;
+          await run?.();
+        };
+        const auth = instance({
+          repository: {
+            ...own,
+            transaction: async (work) => {
+              if (point === "before the write") await now();
+              const result = await own.transaction(work);
+              if (point === "after the commit") await now();
+              return result;
+            },
+          },
+        });
+        // The adapters of the ORMs keep the options of the instance that was made last.
+        await auth.$context;
+        await repository();
+        const root = await signUp(auth, `${crypto.randomUUID()}@example.com`);
+        const leaver = await signUp(auth, `${crypto.randomUUID()}@example.com`);
+        const { ticket, conversation } = await auth.api.ingestHelpdeskTicket({
+          body: { email: `${crypto.randomUUID()}@example.com`, subject: "S", body: "B" },
+        });
+        await auth.api.assignHelpdeskTicket({
+          body: { ticketId: ticket.id, assigneeId: leaver.id },
+          headers: root.headers,
+        });
+        const send = () =>
+          auth.api.sendHelpdeskMessage({
+            body: {
+              conversationId: conversation.id,
+              body: "Late",
+              ...(key && { idempotencyKey: key }),
+            },
+            headers: leaver.headers,
+          });
+        const { internalAdapter } = await auth.$context;
+        meanwhile = () => internalAdapter.deleteUser(leaver.id);
+        const answer = await send().catch((error) => error.body.code as string);
+        const { items } = await auth.api.listHelpdeskMessages({
+          query: { conversationId: conversation.id },
+          headers: root.headers,
+        });
+        const late = items.filter(({ body }) => body === "Late");
+        if (typeof answer === "string") {
+          // A foreign key refused it: nothing is stored.
+          expect([point, answer, late]).toEqual(["before the write", "HELPDESK_UNAUTHORIZED", []]);
+        } else {
+          expect(late).toMatchObject([{ id: answer.message.id, authorUserId: null }]);
+          expect([answer.message.authorUserId, answer.ticket.assigneeId]).toEqual([null, null]);
+        }
+        expect(await send().catch((error) => error.status)).toBe("UNAUTHORIZED");
+        const again = await auth.api.listHelpdeskMessages({
+          query: { conversationId: conversation.id },
+          headers: root.headers,
+        });
+        expect(again.items.length).toBe(items.length);
+      });
+    }
+
+    for (const broken of ["the look for the author", "the cleanup"]) {
+      test(`a stored reply is a success although ${broken} fails`, async () => {
+        const own = await repository();
+        let armed = false;
+        let context: {
+          internalAdapter: { deleteUser(id: string): Promise<void> };
+          adapter: unknown;
+        };
+        const auth = instance({
+          repository: {
+            ...own,
+            transaction: async (work) => {
+              const result = await own.transaction(work);
+              if (armed && broken === "the cleanup")
+                await context.internalAdapter.deleteUser(leaver.id);
+              if (armed && broken === "the look for the author") {
+                const adapter = context.adapter as { findOne: unknown };
+                const { findOne } = adapter;
+                adapter.findOne = async () => {
+                  adapter.findOne = findOne;
+                  throw new Error("connection lost");
+                };
+              }
+              return result;
+            },
+            forgetUser: async (id) => {
+              if (armed) throw new Error("connection lost");
+              await own.forgetUser(id);
+            },
+          },
+        });
+        context = (await auth.$context) as unknown as typeof context;
+        await repository();
+        const leaver = await signUp(auth, `${crypto.randomUUID()}@example.com`);
+        const { conversation } = await auth.api.ingestHelpdeskTicket({
+          body: { email: `${crypto.randomUUID()}@example.com`, subject: "S", body: "B" },
+        });
+        armed = true;
+        const { message } = await auth.api.sendHelpdeskMessage({
+          body: { conversationId: conversation.id, body: "Late" },
+          headers: leaver.headers,
+        });
+        expect(message.authorUserId).toBe(broken === "the cleanup" ? null : leaver.id);
+      });
+    }
+
+    test("a user with more than 100 tickets and messages is forgotten, and nobody else", async () => {
+      const auth = instance();
+      const own = await repository();
+      const [leaver, stays] = [
+        await signUp(auth, `${crypto.randomUUID()}@example.com`),
+        await signUp(auth, `${crypto.randomUUID()}@example.com`),
+      ];
+      const scope = { type: "instance", id: "default" } as const;
+      const { ticket, conversation } = await auth.api.ingestHelpdeskTicket({
+        body: { email: `${crypto.randomUUID()}@example.com`, subject: "S", body: "B" },
+      });
+      const now = new Date();
+      const count = async (id: string) => {
+        let [cursor, found]: [string | undefined, number] = [undefined, 0];
+        do {
+          const page = await own.messages.list(scope, {
+            conversationId: conversation.id,
+            limit: 100,
+            cursor,
+            order: "asc",
+          } as never);
+          found += page.items.filter(
+            ({ authorUserId }) => String(authorUserId) === String(id),
+          ).length;
+          cursor = page.nextCursor ?? undefined;
+        } while (cursor);
+        const tickets = await Promise.all(
+          Array.from({ length: 4 }, async (_, i) => i).map(() => null),
+        );
+        void tickets;
+        let assigned = 0;
+        cursor = undefined;
+        do {
+          const page = await own.tickets.list(scope, {
+            assigneeId: id,
+            limit: 100,
+            cursor,
+            sortBy: "createdAt",
+            order: "asc",
+          } as never);
+          assigned += page.items.length;
+          cursor = page.nextCursor ?? undefined;
+        } while (cursor);
+        return [found, assigned];
+      };
+      for (const [user, amount] of [
+        [leaver, 250],
+        [stays, 3],
+      ] as const) {
+        for (let i = 0; i < amount; i++) {
+          await own.messages.create(scope, {
+            conversationId: conversation.id,
+            authorType: "agent",
+            authorUserId: user.id,
+            authorContactId: null,
+            visibility: "public",
+            body: "B",
+            createdAt: now,
+            dedupeKey: crypto.randomUUID(),
+          } as never);
+          await own.tickets.create(scope, {
+            number: null,
+            contactId: ticket.contactId,
+            subject: "S",
+            status: "open",
+            priority: "normal",
+            assigneeId: user.id,
+            teamId: null,
+            version: 1,
+            createdAt: now,
+            updatedAt: now,
+            closedAt: null,
+            dedupeKey: crypto.randomUUID(),
+          } as never);
+        }
+      }
+      expect([await count(leaver.id), await count(stays.id)]).toEqual([
+        [250, 250],
+        [3, 3],
+      ]);
+      await own.forgetUser(leaver.id);
+      expect([await count(leaver.id), await count(stays.id)]).toEqual([
+        [0, 0],
+        [3, 3],
+      ]);
+    });
 
     test("a deleted user is no longer assigned to anything", async () => {
       const { auth, api, headers, create } = await desk();

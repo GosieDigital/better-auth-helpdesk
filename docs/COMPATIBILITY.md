@@ -38,6 +38,9 @@ PostgreSQL and MySQL, `drizzle-kit generate` and `migrate` on PostgreSQL and MyS
 **Better Auth's plugins:** none is required. `admin()` is tested as an option, `organization()` with teams for
 organization mode.
 
+**`mysql2` has to count the rows that an update found,** not those that it changed. That is its default. With
+`flags: ["-FOUND_ROWS"]` no ticket can be filed and no contact merged, in 0.0.3 as well.
+
 **Not supported,** because of known defects: Prisma on MySQL, Drizzle with synchronous SQLite drivers, SQL Server.
 **Not tested:** everything else, including MariaDB, MongoDB, Cloudflare D1, `better-sqlite3`, Prisma on SQLite, and
 UUID or serial ids through Drizzle or Prisma. Reasons and details:

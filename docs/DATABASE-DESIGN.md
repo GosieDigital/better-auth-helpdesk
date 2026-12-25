@@ -19,9 +19,11 @@ Columns and indexes are in [`src/plugin/schema.ts`](../src/plugin/schema.ts). Re
 - Foreign keys cascade from ticket to conversation to message only.
 - **On MySQL, Better Auth's own migration creates no foreign keys.** Nothing here relies on them: what is deleted is
   deleted table by table.
-- Without foreign keys, a ticket or message that a user files at the very moment they are deleted can keep their id.
+- **Every column that refers to another row leads an index,** so that deleting a contact, a ticket or a user does not read
+  whole tables. Nine of these indexes are new after 0.0.3. Without them everything works, but deleting is slow.
 - When Better Auth deletes a user, references to them become NULL; the texts they wrote stay. The plugin does this itself,
-  because of MySQL. Deleting the row of a user by other means leaves the old id there.
+  because of MySQL. Deleting the row of a user by other means leaves the old id there. So can a process that dies at the
+  wrong moment, see [below](#ids-of-deleted-users).
 - There is deliberately no foreign key to `organization`: single-tenant mode has no such table. After
   deleting an organization, call `auth.api.purgeHelpdeskOrganization`.
 
@@ -103,6 +105,90 @@ the `identityKey` of a visitor's contact for a ticket and its token. The row tha
 REPEATABLE READ it is read from a snapshot that may be older than the lock.
 
 Erasing reads ids in portions but deletes everything in one transaction. Requests for that contact wait meanwhile.
+
+### Two rules for whoever changes this
+
+Both are about MySQL and its default isolation, `REPEATABLE READ`. The code is the same for every database.
+
+- **Look first, then write by id.** A write that finds its rows by an index also locks the gaps next to them, and new rows
+  that belong there wait: a new contact, or any ticket that is assigned to nobody. So deletions, merges and
+  `forgetUser` read at most 100 ids at a time, and then write `scopeKey` and `id IN (…)`. The tenant stays in both.
+- **Take every lock before the first read.** The first plain read of a transaction decides what all later ones see, also
+  after waiting for somebody else. What was committed during the wait would be missed and left behind. So a merge locks
+  with `contacts.hold`, which reads nothing, and an erasure gets the ids of the tickets from outside of its transaction. If
+  one has been filed since, it starts again, at most five times, and then answers `CONTACT_CONFLICT`.
+
+`bun run test:races` runs deletions and merges against other requests in every order of their steps.
+
+### Who still waits
+
+- **Whoever has to do with the contact** that is being deleted or merged.
+- **Anybody, for a short time, if the tables have only a few hundred rows** and the database is MySQL. If 100 ids are a
+  large part of a table, MySQL reads and locks all of it. [Measured](PERFORMANCE.md#while-somebody-is-deleted).
+- **`purgeHelpdeskOrganization`** deletes by tenant and still locks gaps.
+
+## Ids of deleted users
+
+**With enforced foreign keys to the `user` table, the id of a deleted user never stays anywhere.** Without them, the plugin
+removes it, and this holds as long as the processes live and the database answers. **If a process dies or a query fails
+between the commit of a ticket, a message or a deletion and the step after it, the id stays until you remove it.** The
+plugin does not notice. It is only the id: on a ticket that looks assigned, on a message, or on a contact. It gives nobody
+access.
+
+| Tables created by                                     | Foreign keys                                                                                     |
+| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| Better Auth's migration, MySQL 8.0 and 8.4            | **No**                                                                                           |
+| Better Auth's migration, PostgreSQL                   | Yes                                                                                              |
+| Better Auth's migration, SQLite                       | Yes, but only enforced if `PRAGMA foreign_keys` says 1. With `bun:sqlite` it does not by default |
+| Drizzle on PostgreSQL and MySQL, Prisma on PostgreSQL | Yes, unless you use something like `relationMode = "prisma"`                                     |
+
+**Without them, run a job once a day,** and also after a process was killed, after the log says "Could not forget a deleted
+user" or "Could not look for the author", after users were deleted by SQL, and after a backup was restored. The plugin has no
+such job. First find, then clear:
+
+```sql
+-- MySQL: once for the session, or new tickets can wait for the second step.
+SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED;
+
+-- Find. This only reads.
+SELECT DISTINCT t.`userId` AS id FROM `helpdeskContact` t
+  LEFT JOIN `user` u ON u.`id` = t.`userId` WHERE t.`userId` IS NOT NULL AND u.`id` IS NULL;
+SELECT DISTINCT t.`assigneeId` AS id FROM `helpdeskTicket` t
+  LEFT JOIN `user` u ON u.`id` = t.`assigneeId` WHERE t.`assigneeId` IS NOT NULL AND u.`id` IS NULL;
+SELECT DISTINCT t.`authorUserId` AS id FROM `helpdeskMessage` t
+  LEFT JOIN `user` u ON u.`id` = t.`authorUserId` WHERE t.`authorUserId` IS NOT NULL AND u.`id` IS NULL;
+
+-- Clear, for each id that was found, in the table where it was found. Repeat while it changes 1000 rows.
+UPDATE `helpdeskContact` SET `userId` = NULL WHERE `userId` = ? LIMIT 1000;
+UPDATE `helpdeskTicket` SET `assigneeId` = NULL WHERE `assigneeId` = ? LIMIT 1000;
+UPDATE `helpdeskMessage` SET `authorUserId` = NULL WHERE `authorUserId` = ? LIMIT 1000;
+```
+
+- **SQLite:** the same without `SET SESSION` and without `LIMIT`. **PostgreSQL:** also with double quotes, and `$1` for `?`.
+- **Drizzle** names the columns `user_id`, `assignee_id` and `author_user_id`, and the tables `helpdesk_contact` and so on. If
+  you renamed the `user` table, use yours.
+- **Run it on the primary, and stop if it finds more than you expect.** With an empty or outdated `user` table, everybody
+  looks deleted. If you restore users with their old ids, do that first.
+- **Do not make it one statement.** `UPDATE … WHERE NOT EXISTS (…)` removed a living user from a ticket that was reassigned
+  while the statement waited, on PostgreSQL.
+
+**You can add the foreign keys on MySQL instead.** Then no id stays, but while a user is being deleted, others can wait. Run
+the job first. `user.id` and the three columns need the same type, character set and collation.
+
+```sql
+SET SESSION lock_wait_timeout = 5;
+SET SESSION foreign_key_checks = 0;
+ALTER TABLE `helpdeskContact` ADD CONSTRAINT `helpdeskContact_userId_fk`
+  FOREIGN KEY (`userId`) REFERENCES `user` (`id`) ON DELETE SET NULL, ALGORITHM=INPLACE, LOCK=NONE;
+ALTER TABLE `helpdeskTicket` ADD CONSTRAINT `helpdeskTicket_assigneeId_fk`
+  FOREIGN KEY (`assigneeId`) REFERENCES `user` (`id`) ON DELETE SET NULL, ALGORITHM=INPLACE, LOCK=NONE;
+ALTER TABLE `helpdeskMessage` ADD CONSTRAINT `helpdeskMessage_authorUserId_fk`
+  FOREIGN KEY (`authorUserId`) REFERENCES `user` (`id`) ON DELETE SET NULL, ALGORITHM=INPLACE, LOCK=NONE;
+SET SESSION foreign_key_checks = 1;
+```
+
+**Then run the job once more:** with `foreign_key_checks = 0`, MySQL does not look at rows that exist already. With 1 it copies
+each table and blocks writing meanwhile. Better Auth's migration leaves these keys alone.
 
 Upgrading an existing database: [UPGRADING.md](UPGRADING.md).
 

@@ -88,7 +88,7 @@ export function helpdesk(options: HelpdeskOptions = {}) {
                 // The database does this only where it has foreign keys, and enforces them.
                 after: async ({ id }) => {
                   try {
-                    await repository.transaction((tx) => tx.forgetUser(id));
+                    await repository.forgetUser(id);
                   } catch (error) {
                     // The user is gone already. There is nothing to abort.
                     context.logger.error("[helpdesk] Could not forget a deleted user", error);

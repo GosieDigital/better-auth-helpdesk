@@ -4,6 +4,19 @@ import { helpdesk as publishedHelpdesk } from "helpdesk-published";
 import { helpdesk } from "../../src/index.js";
 
 export type Version = "published" | "current";
+
+/** What a migration from 0.0.3 adds, and nothing else. */
+export const NEW_INDEXES = [
+  "helpdeskAccessToken_contactId_idx",
+  "helpdeskAccessToken_ticketId_idx",
+  "helpdeskConversation_contactId_idx",
+  "helpdeskConversation_ticketId_idx",
+  "helpdeskMessage_authorContactId_idx",
+  "helpdeskMessage_authorUserId_idx",
+  "helpdeskMessage_conversationId_idx",
+  "helpdeskTicket_assigneeId_idx",
+  "helpdeskTicket_contactId_idx",
+];
 type Database = BetterAuthOptions["database"];
 
 const base = (database: Database) => ({

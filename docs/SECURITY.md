@@ -55,13 +55,24 @@ next request is refused. What the last one can leave behind:
 it long ago or with their last request. The same goes for losing the organization or the role: nothing is unassigned. If
 that matters, reassign their tickets after you have removed them.
 
-A ticket that a restricted agent files is assigned to them. If their account is deleted at that moment, the request fails
-with `INVALID_ASSIGNEE`. The ticket may be stored then, assigned to nobody.
+**What an agent files or writes while their account is deleted** is either refused with `HELPDESK_UNAUTHORIZED`, and then
+not stored, or it is stored, and then the answer is a success without them: `assigneeId: null` if the ticket was theirs, and
+`authorUserId: null`. After it has stored something, a request looks for the account and removes its id if it is gone. The
+agent's next request is refused (401).
+
+- **Assigning an existing ticket** to somebody who is deleted meanwhile still answers `INVALID_ASSIGNEE`.
+- **A repeated request** with an idempotency key, which finds the first one's result, is refused with `HELPDESK_UNAUTHORIZED` if
+  the account is gone by then.
+- **Only that. If just the role or the membership is taken away** while the repeated request is running, it ends with the rights
+  it began with, like every other request, and can still return the ticket. The next one is refused.
+- **One wrong answer remains:** the database stores the ticket, its confirmation is lost on the way, and the account is deleted
+  at the same moment. The request cannot know that the ticket is its own and answers with an error. The id is removed.
 
 If an account is deleted by SQL and the database has no foreign keys, its id stays on its tickets, and nothing is refused
 because of that. Delete users through Better Auth.
 
-What an agent writes while their account is deleted may keep their id as its author, if the database has no foreign keys.
+If a process dies right after it has stored something, the id of an account that was deleted at that moment can stay where the
+database has no foreign keys. [How to find and remove it.](DATABASE-DESIGN.md#ids-of-deleted-users)
 
 ## Customers
 
