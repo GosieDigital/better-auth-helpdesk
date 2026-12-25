@@ -9,8 +9,9 @@ All results come from a throwaway prototype, see the audit's rounds
 [two](../audits/0.0.4-audit.md#second-round-evidence-for-the-revised-design),
 [three](../audits/0.0.4-audit.md#third-round-recovery-retention-sweep-and-size),
 [four](../audits/0.0.4-audit.md#fourth-round-reused-ids-and-killed-migrations),
-[five](../audits/0.0.4-audit.md#fifth-round-generations-of-an-organization) and
-[six](../audits/0.0.4-audit.md#sixth-round-mail-channels-and-mixed-spellings). The fifth replaced the comparison of creation dates by a
+[five](../audits/0.0.4-audit.md#fifth-round-generations-of-an-organization),
+[six](../audits/0.0.4-audit.md#sixth-round-mail-channels-and-mixed-spellings) and
+[seven](../audits/0.0.4-audit.md#seventh-round-the-decisions-on-d15-to-d18). The fifth replaced the comparison of creation dates by a
 [tenant value](#which-organization-is-it) of its own.
 
 ## Problem
@@ -216,7 +217,7 @@ bring a collision. Whoever has such columns must [repair them](#repair-of-such-c
   databases disagree about the rest. An id such as `жук` is therefore judged by its own letters only if no other organization among those looked at has an ASCII letter. If the same organization is found, the column ignores case, and so nothing can go wrong. If not, it does the same with a stored `scopeKey` of each of our tables. If one of those is
   found, the two disagree.
 - **When, 1: in front of every operation,** and of the hooks on Better Auth's users, until the answer is clear. Not in Better Auth's `init`, because the tables may not exist when it generates or migrates the schema.
-- **When, 2: with the id of each organization that a request is about,** as soon as it is known to exist, unless the answer is clear already. So the answer about it never depends on what other organizations are called.
+- **When, 2: with the id of each organization that a request is about,** as soon as it is known to exist, unless the answer is clear already. So for an id with an ASCII letter other than `i`, the answer never depends on what other organizations are called.
 - **When, 3: once more before anything is destroyed or taken over,** in the same process: erasing, making anonymous, merging, purging, registering, adopting. A table may have been empty the first time. Only if both columns ignore
   case, nothing can have changed.
 - **What is refused:** everything in organization mode. Registering, adopting, purging, erasing, making anonymous, merging, changing, reading, mail, forms, numbering and the sweep fail with an error that names
@@ -239,7 +240,8 @@ The third row also concerns a healthy MySQL host: **if its last organization is 
 - **Not refused:** both columns compare the same way, or only Better Auth's ignores case. With `generateId: "serial"` nothing is checked, because the ids are numbers.
 - **Not detected:** the columns above that are marked so. A table that was empty at the check, for reading and writing, until something is destroyed or the process starts again. Columns that differ only in how they treat accents or trailing spaces.
   Two columns that both ignore the case of ASCII letters, of which only ours ignores that of others.
-- **Refused although it would be safe:** columns that both ignore the case of ASCII only (`NOCASE` in SQLite, set by hand) while no organization has an ASCII letter in its id.
+- **Refused although it would be safe:** columns that compare alike, while no organization that is looked at has an ASCII letter in its id, and the database does not know the case of its letters. That is `NOCASE` in SQLite, but also a healthy MySQL host with only, for example, Georgian ids, and
+  an id whose only ASCII letter is `i` with a Turkish collation. Nothing has to be repaired then: **one organization with another ASCII letter in its id resolves it.** Better Auth's random ids always have one, except by an extreme chance.
 - **A custom repository is not looked at:** the contract demands exact keys, and the plugin cannot look into its tables. The checks of each key before a purge, described above, still apply.
 
 #### Repair of such columns
@@ -251,7 +253,7 @@ SELECT COLLATION_NAME FROM information_schema.COLUMNS
 WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'organization' AND COLUMN_NAME = 'id';
 ```
 
-If it ends in `_ci`, there is nothing to repair. If it returns no row, or `NULL` (a binary column), or if you renamed models or fields (`schema` of the plugin, `@map` in Prisma): these queries do not fit, compare the columns by hand. Otherwise:
+If it ends in `_ci`, there is nothing to repair, and if organizations are refused nevertheless, see "Refused although it would be safe" above. If it returns no row, or `NULL` (a binary column), or if you renamed models or fields (`schema` of the plugin, `@map` in Prisma): these queries do not fit, compare the columns by hand. Otherwise:
 
 ```sql
 SELECT CONCAT('ALTER TABLE `', c.TABLE_NAME, '` MODIFY `', c.COLUMN_NAME, '` ', c.COLUMN_TYPE,
@@ -548,7 +550,7 @@ another system, and the reason given, restoring backups, does not hold.
 **After restoring, before the application serves requests:**
 
 1. **Keep everything out:** web traffic, incoming mail, jobs, the sweep. Only your own script for the steps below may connect.
-2. If the backup is from before the migration, migrate and [register](#registration) the organizations. Start only 0.0.4.
+2. If the backup is from before the migration, migrate, [repair the columns](#repair-of-such-columns) if that was necessary before, and [register](#registration) the organizations. Start only 0.0.4.
 3. Take all entries that were made after the backup, and a safety margin before it. For each erased contact, add every contact that the list says was
    merged into it, **directly or through others: repeat until nothing is added.** If A was merged into B and B into X, erasing X means erasing X, B and A. Entries that name only A and B are easy to miss, and A would stay visible.
 4. With an agent's session that has `contact:delete`, `contact:read` and `ticket:read`, call `deleteHelpdeskContact` for each, with the same mode:
