@@ -201,14 +201,15 @@ whose other columns are not, purging `ACME` would have deleted the living `acme`
 keys contain only the id, the two organizations then share their rows: each sees the other's, and erasing a contact of one can make a contact of the other anonymous.
 
 **This is refused for the columns alone (D18),** also if no two ids collide, all of them are random, and there is no data of 0.0.3. The plugin cannot see ids of deleted organizations, and the next one may
-bring a collision. Whoever has such columns must repair them **before** upgrading.
+bring a collision. Whoever has such columns must [repair them](#repair-of-such-columns) **after the migration and before the first process with 0.0.4.** Not earlier: `helpdeskDeletion` does not exist yet, and would be created with the wrong collation.
 
-| Column                                                                                                                                                                       | Compared with     | How                                                                                                                                                                             |
-| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `organization.id`                                                                                                                                                            |                   | Better Auth's own                                                                                                                                                               |
-| `scopeKey` in `helpdeskContact`, `helpdeskTicket`, `helpdeskConversation`, `helpdeskMessage`, `helpdeskAccessToken`, `helpdeskOutbox`, `helpdeskCounter`, `helpdeskDeletion` | `organization.id` | **Checked,** each table that has a row                                                                                                                                          |
-| `numberKey`, `dedupeKey` (tickets and messages), `identityKey`, `deletionKey`                                                                                                |                   | **Not checked.** They must have the same collation as `scopeKey`: they contain the id, or are unique within one organization. Otherwise a new row can be refused as a duplicate |
-| `organizationId` in Better Auth's `member`, `team` and `invitation`                                                                                                          |                   | **Not checked.** Better Auth itself depends on it, and its foreign keys demand the same collation on MySQL                                                                      |
+| Column                                                                                                                                                                       | Compared with     | How                                                                                                                                                                    |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `organization.id`                                                                                                                                                            |                   | Better Auth's own                                                                                                                                                      |
+| `scopeKey` in `helpdeskContact`, `helpdeskTicket`, `helpdeskConversation`, `helpdeskMessage`, `helpdeskAccessToken`, `helpdeskOutbox`, `helpdeskCounter`, `helpdeskDeletion` | `organization.id` | **Checked,** each table that has a row                                                                                                                                 |
+| `numberKey`, `dedupeKey` (tickets and messages), `identityKey` (contacts), `deletionKey`                                                                                     |                   | **Not checked.** The repair includes them. They contain the id, or are unique within one organization: with another collation, a new row can be refused as a duplicate |
+| `organizationId` in `helpdeskCounter`                                                                                                                                        | `organization.id` | **Not checked.** The repair includes it. A purge searches by it and then compares each key exactly, so another collation only makes it look at more rows               |
+| `organizationId` in Better Auth's `member`, `team` and `invitation`                                                                                                          |                   | **Not checked.** Better Auth itself depends on it, and its foreign keys demand the same collation on MySQL                                                             |
 
 - **How:** by behavior, not by the names of collations. It takes the id of an organization that exists, changes one ASCII letter to the other case (`i` only if there is no other, because Turkish collations treat it
   differently), and looks for that. If the same organization is found, the column ignores case, and so nothing can go wrong. If not, it does the same with a stored `scopeKey` of each of our tables. If one of those is
@@ -223,24 +224,49 @@ bring a collision. Whoever has such columns must repair them **before** upgradin
 
 **If the database cannot tell:**
 
-| Situation                                                           | What happens                                                                                                                                                                                                                     |
-| ------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| None of our tables has a row                                        | The operation runs, there is nothing that it could harm. The first row that it writes shows the difference, so **even this first write is refused** in the middle, after its own empty counter                                   |
-| Our columns ignore case, and no organization has a letter in its id | Organizations with numbers as ids work, because their keys have no case. **A purge of an id with a letter is refused:** "organization.id may not". It can be repeated as soon as any organization with a letter in its id exists |
-| The sweep, in that same situation                                   | It continues deletions that were recorded. Each was checked before it was recorded                                                                                                                                               |
+| Situation                                                           | What happens                                                                                                                                                                                                                                                                                            |
+| ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| None of our tables has a row                                        | The operation runs, there is nothing that it could harm. Almost always it writes the counter first. If the counter's column ignores case, **even this first ticket or registration is refused,** and only an empty counter stays                                                                        |
+| Only the column of a table without rows is wrong                    | The operation runs, also an erasure while `helpdeskDeletion` is empty: it uses the exact id and touches nothing of another organization. With the first row, everything is refused, and **an erasure that is not finished then waits for the repair.** So the repair must include all tables, see below |
+| Our columns ignore case, and no organization has a letter in its id | Organizations with numbers as ids work, because their keys have no case. **A purge of an id with a letter is refused:** "organization.id may not". It can be repeated as soon as any organization with a letter in its id exists                                                                        |
+| The sweep, in that same situation                                   | It continues deletions that were recorded. Each was checked before it was recorded                                                                                                                                                                                                                      |
 
-The second row also concerns a healthy MySQL host: **if its last organization is deleted and the process then restarts, the purge waits for the next organization.** Refusing it is the price for never destroying on a guess. Better Auth's random ids have letters.
-With numbers as ids that are not `"serial"`, each request reads three times more, one of them up to 100 organizations.
+The third row also concerns a healthy MySQL host: **if its last organization is deleted, a process that did not look before refuses the purge until there is another organization.** Each process looks for itself, so this concerns restarts, serverless functions and jobs of their own. The answer is an error (HTTP 500) with that text and without a code. Refusing it is the price for never destroying on a guess. Better Auth's random ids have letters.
+
+**What it costs, measured on MySQL:** nothing with random ids, once the answer is clear (7 reads for a list, 10 the first time). With numbers as ids that are not `"serial"`, the answer never becomes clear: 16 reads for each list, three of them up to 100 organizations. With empty tables 34.
 
 - **Not refused:** both columns compare the same way, or only Better Auth's ignores case. With `generateId: "serial"` nothing is checked, because the ids are numbers.
 - **Not detected:** the columns above that are marked so. A table that was empty at the check, for reading and writing, until something is destroyed or the process starts again. Columns that differ only in how they treat accents or trailing spaces.
   **A custom repository:** the contract demands exact keys, and the plugin cannot look into its tables. The checks of each key before a purge, described above, still apply to all of these.
 
-**Repair.** There is no automatic one, and the plugin changes no collation.
+#### Repair of such columns
 
-1. Stop everything. Back up.
-2. Give **every** text column of ours that contains the key the collation of `organization.id`: `scopeKey` in all tables, and `numberKey`, `dedupeKey` and `identityKey`. **`scopeKey` alone is not
-   enough:** the unique `numberKey` would go on treating the ticket numbers of both as one, and new tickets would fail.
+There is no automatic one, and the plugin changes no collation. For MySQL, first look at `organization.id`:
+
+```sql
+SELECT COLLATION_NAME FROM information_schema.COLUMNS
+WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'organization' AND COLUMN_NAME = 'id';
+```
+
+It must return exactly one row. **No row means that the names are different in your database:** adapt them here and below, or the next query finds nothing and seems to say that all is well. If the row ends in `_ci`, there is nothing to repair. Otherwise:
+
+```sql
+SELECT CONCAT('ALTER TABLE `', c.TABLE_NAME, '` MODIFY `', c.COLUMN_NAME, '` ', c.COLUMN_TYPE,
+  ' CHARACTER SET ', o.CHARACTER_SET_NAME, ' COLLATE ', o.COLLATION_NAME,
+  IF(c.IS_NULLABLE = 'NO', ' NOT NULL', ' NULL'), ';') AS statement
+FROM information_schema.COLUMNS c
+JOIN information_schema.COLUMNS o
+  ON o.TABLE_SCHEMA = c.TABLE_SCHEMA AND o.TABLE_NAME = 'organization' AND o.COLUMN_NAME = 'id'
+WHERE c.TABLE_SCHEMA = DATABASE() AND c.TABLE_NAME LIKE 'helpdesk%'
+  AND c.COLUMN_NAME IN ('scopeKey', 'numberKey', 'dedupeKey', 'identityKey', 'deletionKey', 'organizationId')
+  AND RIGHT(c.COLLATION_NAME, 3) = '_ci' AND RIGHT(o.COLLATION_NAME, 3) <> '_ci';
+```
+
+**It changes nothing. It lists one statement for each column that ignores case while `organization.id` does not. No rows: nothing to repair,** if the names are right.
+
+1. Stop everything. Back up. **Migrate to 0.0.4 first,** then run the query, before any process with 0.0.4 starts.
+2. Look at the statements and run **all** of them. They keep the type and `NOT NULL`, which a plain `MODIFY` would lose, but not defaults or comments that you added yourself. They rebuild the tables, which takes time and blocks writing. Then run the query again: it must return no rows.
+   **`scopeKey` alone is not enough:** the unique `numberKey` would go on treating the ticket numbers of both as one, and new tickets would fail. On PostgreSQL, compare and change the same columns by hand.
 3. **Decide by the ids, not by the rows.** Were there ever two organizations, **living or deleted,** whose ids differ only in case? Better Auth's own random ids practically never do. For deleted ones, only the host's own records
    can tell. No query can: a contact may be stored for one of them and its only tickets for the other, and then no table shows both spellings.
 4. **Certainly not:** done. Register as usual.
@@ -250,7 +276,7 @@ With numbers as ids that are not `"serial"`, each request reads three times more
 6. **To delete the old rows,** call `purgeHelpdeskOrganization` with `previous: true` for each spelling. With foreign keys, the first can fail, because a ticket of the other one still needs its contact. **Repeat both until each has
    answered `verified: true`.** Until the time for the retry has come, the answer is `DELETION_PENDING`.
 
-Steps 2, 5 and 6 were tested on MySQL 8.0 without foreign keys, with data written by 0.0.3. Step 6 with foreign keys on PostgreSQL and SQLite, with rows made for the test.
+Steps 1, 2 and 4 were tested with exactly this query on MySQL 8.0 and 8.4, from a 0.0.3 database to erasures and a restart afterwards. Steps 5 and 6 on MySQL 8.0 without foreign keys, with data written by 0.0.3. **Changing the columns on PostgreSQL was not tested.** Step 6 with foreign keys on PostgreSQL and SQLite, with rows made for the test.
 
 ## Purging an organization
 
@@ -321,7 +347,7 @@ A mail names an organization when it is sent, and arrives later: delayed, retrie
 
 - **`getHelpdeskAddress({ organizationId })`,** on the server, returns `{ organizationId, tenant }`. The host keeps both with whatever receives mail: in the webhook's URL, in its own table of mailboxes, or
   in the address itself. **Always both:** all adopted organizations have the tenant value `legacy`, so it alone does not say which one is meant. A reply address made in a hook takes both from `event.scope`.
-- **`ingestHelpdeskTicket` and `ingestHelpdeskMessage` require `tenant` with organizations.** Missing, old or wrong: `ORGANIZATION_MISMATCH` (409), before anything is read or stored. It never
+- **`ingestHelpdeskTicket` and `ingestHelpdeskMessage` require `tenant` with organizations.** Missing, old or wrong: `ORGANIZATION_MISMATCH` (409), before any data of the helpdesk is read or stored. It never
   falls back to the organization that has the id now.
 - **The host must not look the value up when the mail arrives.** That would give every late mail to the present organization, which is what this prevents. The plugin cannot notice it.
 - **The answer to the same mail never changes back to success.** Quarantine it, do not retry. `SUBMISSION_NOT_ALLOWED` means that no such organization exists, or that it is not
@@ -340,7 +366,7 @@ A mail names an organization when it is sent, and arrives later: delayed, retrie
 **A form that somebody opened for the old one (D17)** follows the same rule. `createHelpdeskCustomerTicket` requires `tenant` with organizations, for visitors and for those who are signed in.
 
 - The host puts the answer of `getHelpdeskAddress` into the page **when it renders the form,** and the form sends both values back. It must not look the value up when the form arrives.
-- Missing, old or wrong: `ORGANIZATION_MISMATCH`, before `canSubmit` is asked and before anything is read or stored. It does not depend on the host's own check.
+- Missing, old or wrong: `ORGANIZATION_MISMATCH`, before `canSubmit` is asked and before any data of the helpdesk is read or stored. It does not depend on the host's own check.
 - **So everybody who may open the form can see the tenant value.** It is an address and no secret, and it proves nothing. It is also part of the channel's name: **a channel is protected by the host's check of who may
   listen, never by its name.**
 - An open page of an organization that is adopted after the upgrade has no value, and is refused once. The visitor must load it again.
@@ -511,10 +537,10 @@ another system, and the reason given, restoring backups, does not hold.
 
 **After restoring, before the application serves requests:**
 
-1. **Keep everything out:** web traffic, incoming mail, jobs, the sweep. Only the script of step 4 may connect.
+1. **Keep everything out:** web traffic, incoming mail, jobs, the sweep. Only your own script for the steps below may connect.
 2. If the backup is from before the migration, migrate and [register](#registration) the organizations. Start only 0.0.4.
 3. Take all entries that were made after the backup, and a safety margin before it. For each erased contact, add every contact that the list says was
-   merged into it.
+   merged into it, **directly or through others: repeat until nothing is added.** If A was merged into B and B into X, erasing X means erasing X, B and A. Entries that name only A and B are easy to miss, and A would stay visible.
 4. With an agent's session that has `contact:delete`, `contact:read` and `ticket:read`, call `deleteHelpdeskContact` for each, with the same mode:
 
    | Answer                                | What to do                                                                |
@@ -529,11 +555,13 @@ another system, and the reason given, restoring backups, does not hold.
    | In Better Auth | Tenant value                                                         | What to do                                                                                                                    |
    | -------------- | -------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
    | Not there      |                                                                      | Purge, and expect `verified: true`                                                                                            |
-   | There          | The same                                                             | It is the one that was deleted. Delete it in Better Auth, then purge it, and expect `verified: true`                          |
-   | There          | **Another**                                                          | **A later organization with the same id. Do not delete it.** Purge with `previous: true`                                      |
    | There          | `SUBMISSION_NOT_ALLOWED`: it is not registered. Or both are `legacy` | Nothing here can tell which one it is. Somebody has to decide it from the host's records, for example by the date of creation |
+   | There          | The same, and **not** `legacy`                                       | It is the one that was deleted. Delete it in Better Auth, then purge it, and expect `verified: true`                          |
+   | There          | **Another**                                                          | **A later organization with the same id. Do not delete it.** Purge with `previous: true`                                      |
 
-**What was tested:** steps 3 and 4 for one contact, on SQLite. PostgreSQL and MySQL, merges, organizations, and a backup taken during an erasure or a purge were not. That is
+6. **If an organization was registered again after the restore,** its tenant value is a new one, unless it was adopted. Give its mailboxes and forms the [address](#mail-and-forms-that-were-under-way) again.
+
+**What was tested:** steps 3 and 4 on SQLite, for one contact and for a chain of two merges. PostgreSQL and MySQL, organizations, and a backup taken during an erasure or a purge were not. That is
 [required before the release](../0.0.4-IMPLEMENTATION-PLAN.md#not-tested-yet).
 
 ## Privacy while a deletion is unfinished
@@ -605,8 +633,12 @@ The same answer for an id under which nothing is known means just that. Check th
 - **0.0.3 must not run any more when the first organization is registered or purged.** It files under the old key, where 0.0.4 does not show it. A purge with
   `previous` takes that for an earlier organization's and deletes it, and 0.0.3 can still write after a successful purge.
 - **Do not restore an organization while it is being purged.** If its row returns with its tenant value between the purge's check and its lock, its data is deleted.
-- **An operation that is under way when somebody loses access can still end (D16).** A change of a ticket checks again, when it writes, that the ticket has the same agent and team. It does not check the author again: whoever saw it through a team or as an admin,
-  and whose account or membership is deleted at that moment, can finish this one request. Deleting an account does not end every request at once.
+- **An operation that is under way when somebody loses access can still end (D16).** A change of a ticket checks again, when it writes, that the ticket has the same agent and team. It does not check the author again. Whoever saw it through a team or as an admin,
+  and loses the account or the membership at that moment, can finish this one request. Deleting an account does not end every request at once. **What it leaves:**
+  - Account deleted: nobody can assign to them any more, and their next request is refused.
+  - Removed from the organization: an assignment to them can stay on the ticket. They cannot read it, but it looks taken.
+  - **Removed from the team only: if that request assigned the ticket to them, they keep it,** and read what is written in it later, until somebody assigns it again. That is no more than an assignment a second earlier would have given: **being assigned outlasts the
+    team, always.** Whoever takes somebody out of a team for safety must look for the tickets that are assigned to them, **after** the removal.
 - **SQL that changes a ticket must raise its `version`,** or `expectedVersion` does not notice it. Who may see the ticket is checked independently of that (D16), except for agents who may see all tickets: for them, only the version tells of a change. See
   [HD-16](../audits/0.0.4-audit.md#hd-16).
 - **`adopt: false` that arrives late** can register the next organization as new, which can then not adopt any more. Nothing is lost, but its old data stays out of reach.
