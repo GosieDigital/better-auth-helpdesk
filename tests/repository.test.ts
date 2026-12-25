@@ -10,11 +10,13 @@ import { organizationOptions } from "./integration-options.js";
 import { integrationSuite } from "./integration-suite.js";
 import { organizationSuite } from "./organization-suite.js";
 import { repositoryContract } from "./repository-contract.js";
+import { CLEANUP, tokenCleanupTest } from "./token-cleanup.js";
 
 const sqlite = new Database(":memory:");
 await (await getMigrations(organizationOptions(sqlite))).runMigrations();
 integrationSuite("SQLite", sqlite);
 organizationSuite("SQLite", sqlite);
+tokenCleanupTest("SQLite", sqlite, () => sqlite.run(CLEANUP));
 
 // Serial ids exercise the id conversion that foreign keys and cursors depend on.
 repositoryContract("SQLite with serial ids", async () => {

@@ -132,6 +132,7 @@ export function createRuntime(options: HelpdeskOptions, context: AuthContext) {
     dispatcher,
     hooks: options.hooks ?? {},
     accessTokenTtlSeconds: options.customers?.accessTokenTtlSeconds ?? TOKEN_TTL_SECONDS,
+    findAccount: findUser,
     isAuthError: (error) => error instanceof APIError,
     logError,
     directory: {

@@ -92,6 +92,8 @@ export type HelpdeskActor =
 export interface HelpdeskAccess {
   scope: HelpdeskScope;
   actor: HelpdeskActor;
+  /** Of the access token that opened this, to look again before a write. */
+  tokenHash?: string | undefined;
 }
 
 export interface PageRequest {

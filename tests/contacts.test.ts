@@ -211,7 +211,7 @@ describe("contacts", () => {
         contactId: source.ticket.contactId,
         expiresAt: new Date(Date.now() + 60_000),
       });
-      expect(await read({ ...source, token: "late" })).toBe(404);
+      expect(await read({ ...source, token: "late" })).toBe(401);
     });
 
     test("is done once, and only between two contacts that are still there", async () => {

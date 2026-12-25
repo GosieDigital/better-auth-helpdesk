@@ -13,6 +13,7 @@ export const integrationOptions = (
     secret: "test-secret-that-is-long-enough-for-better-auth",
     database,
     emailAndPassword: { enabled: true },
+    user: { changeEmail: { enabled: true, updateEmailWithoutVerification: true } },
     logger: { disabled: true },
     ...(generateId && { advanced: { database: { generateId } } }),
     plugins: [

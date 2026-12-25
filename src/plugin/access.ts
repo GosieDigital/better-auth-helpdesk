@@ -127,38 +127,57 @@ export async function submitterAccess(
 
 /** The user's contact, brought up to date with their account each time they file a ticket. */
 async function userContact(
-  { repository }: HelpdeskRuntime,
+  { repository, service, findUser }: HelpdeskRuntime,
   scope: HelpdeskScope,
   user: HelpdeskUser,
 ): Promise<Contact> {
-  const current = {
-    email: normalizeEmail(user.email),
-    emailVerified: user.emailVerified,
-    // Better Auth allows line breaks here; a contact's name must be safe in a mail header.
-    name: user.name?.replace(/\p{Cc}+/gu, " ").trim() || null,
+  // Again, because `canSubmit` may have been slow.
+  const readAccount = async () => {
+    const account = await findUser(user.id);
+    if (account) return account;
+    // Its deletion may have come before the contact, which nobody could merge or change then.
+    await repository.transaction((tx) => tx.forgetUser(user.id));
+    throw new HelpdeskError("HELPDESK_UNAUTHORIZED");
   };
-  const identityKey = userIdentityKey(user.id);
-  const { contact } = await repository.contacts.findOrCreate(scope, {
-    ...current,
-    identityKey,
-    userId: user.id,
-    createdAt: new Date(),
-  });
-  if (
-    contact.email === current.email &&
-    contact.emailVerified === current.emailVerified &&
-    contact.name === current.name
-  ) {
-    return contact;
+  const find = async () => {
+    const input = {
+      ...profileOf(user),
+      identityKey: userIdentityKey(user.id),
+      userId: user.id,
+      createdAt: new Date(),
+    };
+    try {
+      return (await repository.contacts.findOrCreate(scope, input)).contact;
+    } catch (error) {
+      // A foreign key refuses the contact of a deleted account.
+      await readAccount();
+      throw error;
+    }
+  };
+  let contact = await find();
+  for (let tries = 1; ; tries++) {
+    // After the contact: if somebody updates the contact from here on, its version refuses what we
+    // have read. And after our own write, because the account may have changed back before it.
+    const current = profileOf(await readAccount());
+    if (
+      // It keeps changing. The ticket is theirs in any case, and tokens are checked when used.
+      tries === 5 ||
+      (contact.email === current.email &&
+        contact.emailVerified === current.emailVerified &&
+        contact.name === current.name)
+    ) {
+      return contact;
+    }
+    contact = (await service.followAccount(scope, contact, current)) ?? (await find());
   }
-  const { version } = contact;
-  return (
-    (await repository.contacts.update(scope, contact.id, current, { version })) ??
-    // Another request was faster. It read the same account.
-    (await repository.contacts.findByIdentityKey(scope, identityKey)) ??
-    contact
-  );
 }
+
+const profileOf = (user: HelpdeskUser) => ({
+  email: normalizeEmail(user.email),
+  emailVerified: user.emailVerified,
+  // Better Auth allows line breaks here; a contact's name must be safe in a mail header.
+  name: user.name?.replace(/\p{Cc}+/gu, " ").trim() || null,
+});
 
 /** The scope a caller names without proving membership. Grants nothing by itself. */
 export async function publicScope(

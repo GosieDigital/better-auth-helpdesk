@@ -6,31 +6,39 @@ import { createPool } from "mysql2/promise";
 import { Pool } from "pg";
 import { integrationSuite } from "../integration-suite.js";
 import { organizationSuite } from "../organization-suite.js";
+import { CLEANUP, CLEANUP_POSTGRES, tokenCleanupTest } from "../token-cleanup.js";
 import * as mysqlSchema from "./generated/drizzle-mysql.js";
 import * as pgSchema from "./generated/drizzle-pg.js";
 
+/** As `auth generate` writes them, and as the changeset lists them. */
+const withDrizzleNames = (sql: string) =>
+  sql
+    .replace("helpdeskAccessToken", "helpdesk_access_token")
+    .replace("helpdeskContact", "helpdesk_contact")
+    .replace("contactId", "contact_id")
+    .replace("userId", "user_id");
+
 // Run by scripts/orm.sh, which generates the schemas and creates the tables.
 const pool = new Pool({ connectionString: process.env.DRIZZLE_PG_URL });
+const onPostgres = drizzleAdapter(postgres(pool, { schema: pgSchema }), {
+  provider: "pg",
+  schema: pgSchema,
+  transaction: true,
+});
 for (const suite of [integrationSuite, organizationSuite])
-  suite(
-    "Drizzle on PostgreSQL",
-    drizzleAdapter(postgres(pool, { schema: pgSchema }), {
-      provider: "pg",
-      schema: pgSchema,
-      transaction: true,
-    }),
-  );
+  suite("Drizzle on PostgreSQL", onPostgres);
+tokenCleanupTest("Drizzle on PostgreSQL", onPostgres, () =>
+  pool.query(withDrizzleNames(CLEANUP_POSTGRES)),
+);
 
 const mysqlPool = createPool({ uri: process.env.DRIZZLE_MYSQL_URL });
-for (const suite of [integrationSuite, organizationSuite])
-  suite(
-    "Drizzle on MySQL",
-    drizzleAdapter(mysql(mysqlPool, { schema: mysqlSchema, mode: "default" }), {
-      provider: "mysql",
-      schema: mysqlSchema,
-      transaction: true,
-    }),
-  );
+const onMysql = drizzleAdapter(mysql(mysqlPool, { schema: mysqlSchema, mode: "default" }), {
+  provider: "mysql",
+  schema: mysqlSchema,
+  transaction: true,
+});
+for (const suite of [integrationSuite, organizationSuite]) suite("Drizzle on MySQL", onMysql);
+tokenCleanupTest("Drizzle on MySQL", onMysql, () => mysqlPool.query(withDrizzleNames(CLEANUP)));
 
 test("the generated schemas give `helpdeskContact.version` a default", async () => {
   // Another version of the plugin, or SQL, may insert a contact without it.

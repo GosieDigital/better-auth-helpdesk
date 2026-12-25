@@ -311,6 +311,23 @@ function build(
         });
         return merged;
       },
+      async listByUser(userId) {
+        const all: { scope: HelpdeskScope; contact: Contact }[] = [];
+        let cursor: string | undefined;
+        do {
+          const { items, nextCursor } = await paginate(
+            MODELS.contact,
+            [is("userId", userId)],
+            { limit: BATCH, cursor },
+            "createdAt",
+            "asc",
+            (row) => ({ scope: fromScopeKey(row.scopeKey), contact: toContact(row) }),
+          );
+          all.push(...items);
+          cursor = nextCursor ?? undefined;
+        } while (cursor);
+        return all;
+      },
       findByIdentityKey: (scope, key) =>
         findOne(db, MODELS.contact, scope, "identityKey", key, toContact),
       list(scope, query) {

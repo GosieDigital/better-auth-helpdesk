@@ -2,7 +2,7 @@ import type { NewHelpdeskEvent } from "../events/events.js";
 import type { TicketPatch } from "../events/hooks.js";
 import type { HelpdeskRepository, MessageQuery, TicketQuery } from "../repositories/contract.js";
 import { randomToken, sha256 } from "../shared/crypto.js";
-import { createContactOperations, emailIdentityKey } from "./contacts.js";
+import { createContactOperations, emailIdentityKey, normalizeEmail } from "./contacts.js";
 import { HelpdeskError } from "./errors.js";
 import {
   createOperations,
@@ -13,6 +13,7 @@ import {
 import type { HelpdeskPermission } from "./permissions.js";
 import { type HelpdeskScope, toScopeKey } from "./scope.js";
 import type {
+  Contact,
   Conversation,
   HelpdeskAccess,
   HelpdeskActor,
@@ -114,6 +115,93 @@ export function createHelpdeskService(deps: ServiceDeps) {
       if (tries === 5) return null;
       await new Promise((resolve) => setTimeout(resolve, 200));
     }
+  }
+
+  /**
+   * The address that whoever the contact belongs to has now, or null if nobody can tell. An
+   * account is read each time: it does not matter who changes it, and whether we hear of it.
+   */
+  async function currentAddress(
+    scope: HelpdeskScope,
+    contact: Contact,
+  ): Promise<Pick<Contact, "email" | "emailVerified"> | null> {
+    if (contact.userId) {
+      const account = await deps.findAccount(contact.userId);
+      return (
+        account && {
+          email: normalizeEmail(account.email),
+          emailVerified: account.emailVerified,
+        }
+      );
+    }
+    // A visitor is who has this address. The contact of an account that was deleted keeps its own
+    // identity: the account may have left the address before, and there is nobody to ask any more.
+    const identityKey = await emailIdentityKey(contact.email);
+    const visitor = await repository.contacts.findByIdentityKey(scope, identityKey);
+    return visitor?.id === contact.id ? contact : null;
+  }
+
+  /** What the token opens. Null once its contact has another address than it was issued for. */
+  async function accessFromHash(tokenHash: string): Promise<HelpdeskAccess | null> {
+    const record = await repository.accessTokens.findByHash(tokenHash);
+    if (!record || record.expiresAt.getTime() <= Date.now()) return null;
+    const { scope, contactId, ticketId } = record;
+    const contact = await repository.contacts.findById(scope, contactId);
+    if (!contact || contact.deletedAt) return null;
+    if ((await currentAddress(scope, contact))?.email !== contact.email) return null;
+    // The contact may have got its new address since we found the token, and then the two agree.
+    // Whoever changes the address deletes the tokens before and after that.
+    if (!(await repository.accessTokens.findByHash(tokenHash))) return null;
+    return { scope, actor: { type: "customer", contactId, ticketId }, tokenHash };
+  }
+
+  /** A hook may have been slow, and the token may have ended since it opened the ticket. */
+  async function requireLiveToken(access: HelpdeskAccess, ticketId: string): Promise<void> {
+    if (!access.tokenHash || (await accessFromHash(access.tokenHash))) return;
+    // By a merge or deletion: the same answer as for any ticket that is not theirs.
+    await visibleTicket(access, ticketId, "CONVERSATION_NOT_FOUND");
+    throw new HelpdeskError("HELPDESK_UNAUTHORIZED");
+  }
+
+  /**
+   * Gives a contact what its account has now. Null if somebody else changed the contact since it
+   * was read. A new address ends the tokens: they were sent to the old one.
+   */
+  function followAccount(
+    scope: HelpdeskScope,
+    { id, version, email }: Contact,
+    current: Partial<Pick<Contact, "email" | "emailVerified" | "name">>,
+  ): Promise<Contact | null> {
+    return repository.transaction(async (tx) => {
+      const moved = current.email !== email;
+      if (moved) {
+        // Before the address: without transactions, a failure in between would make them valid
+        // again. And under a lock: if somebody else is faster, their new tokens must stay.
+        if (!(await tx.contacts.lock(scope, id, { version }))) return null;
+        await tx.accessTokens.deleteByContact(scope, id);
+      }
+      const updated = await tx.contacts.update(scope, id, current, { version });
+      // Without transactions the lock holds nobody up, so one for the old address may have been
+      // stored in between.
+      if (updated && moved) await tx.accessTokens.deleteByContact(scope, id);
+      return updated;
+    });
+  }
+
+  /** Takes over a new address of the account. False if nobody can tell which one is right. */
+  async function followAddress(scope: HelpdeskScope, contact: Contact): Promise<boolean> {
+    for (let latest: Contact | null = contact, tries = 1; latest && tries <= 5; tries++) {
+      const current = await currentAddress(scope, latest);
+      if (!current) return false;
+      const { email, emailVerified } = current;
+      if (email === latest.email) return true;
+      // Then compare again: the account may have changed back before we wrote, or somebody else
+      // changed the contact, perhaps to an address that is old by now as well.
+      latest =
+        (await followAccount(scope, latest, { email, emailVerified })) ??
+        (await repository.contacts.findById(scope, contact.id));
+    }
+    return false;
   }
 
   /** Locks the contact: a token must not appear after its contact's tokens were deleted. */
@@ -226,7 +314,9 @@ export function createHelpdeskService(deps: ServiceDeps) {
           ...(patch.status && { closedAt: patch.status === "closed" ? now : null }),
           updatedAt: now,
         },
-        { version },
+        // The version alone is not enough: forgetting a user changes who may see the ticket without
+        // a new one, and so may a script of the host.
+        { ...visibilityGuard(actor, ticket), version },
       );
       if (!updated) return conflict();
 
@@ -249,10 +339,18 @@ export function createHelpdeskService(deps: ServiceDeps) {
       if (patch.status === "closed") emit({ type: "ticket.closed", data: { ticketId: ticket.id } });
       return updated;
     });
-    const { assigneeId } = patch;
+    return checkAssignee(patch.assigneeId, write);
+  }
+
+  /**
+   * For a write that assigns. The user may have been deleted since we asked. With a foreign key the
+   * write fails then; without one it leaves an id behind that nobody removes any more.
+   */
+  async function checkAssignee<T extends object>(
+    assigneeId: string | null | undefined,
+    write: Promise<T>,
+  ): Promise<T> {
     if (!assigneeId) return write;
-    // The user may have been deleted since we asked. With a foreign key the write fails then;
-    // without one it leaves an id behind that nobody removes any more.
     const result = await write.catch((error: unknown) => ({ error }));
     if (!(await directory.userId(assigneeId))) {
       await repository.transaction((tx) => tx.forgetUser(assigneeId));
@@ -288,7 +386,7 @@ export function createHelpdeskService(deps: ServiceDeps) {
           ? keyOfActor
           : await toSenderKey(scope, sender, idempotencyKey);
 
-      return idempotent(
+      const filed = idempotent(
         idempotencyKey,
         async () => {
           // 0.0.2 used the key of the contact for mail too.
@@ -387,6 +485,7 @@ export function createHelpdeskService(deps: ServiceDeps) {
           return withCounter(scope, attempt);
         },
       );
+      return checkAssignee(assigneeId, filed);
     },
 
     getTicket: (access: HelpdeskAccess, ticketId: string) => loadTicket(access, ticketId),
@@ -511,10 +610,9 @@ export function createHelpdeskService(deps: ServiceDeps) {
           const message = await repository.messages.findByDedupeKey(scope, dedupeKey);
           if (!message) return null;
           // Read again: this also runs after a failure, and the ticket may have moved since.
-          return {
-            message,
-            ticket: await visibleTicket(access, ticket.id, "CONVERSATION_NOT_FOUND"),
-          };
+          const current = await visibleTicket(access, ticket.id, "CONVERSATION_NOT_FOUND");
+          await requireLiveToken(access, ticket.id);
+          return { message, ticket: current };
         },
         async () => {
           // Internal notes may still be added to a closed ticket.
@@ -531,6 +629,7 @@ export function createHelpdeskService(deps: ServiceDeps) {
           return retryOnConflict(access, ticket, "CONVERSATION_NOT_FOUND", async (current) => {
             const { status } = current;
             if (isPublic && status === "closed") throw new HelpdeskError("TICKET_CLOSED");
+            await requireLiveToken(access, ticket.id);
             const now = new Date();
             const reopens = actor.type === "customer" && status !== "open";
             return commit(access, now, async (tx, emit) => {
@@ -615,6 +714,12 @@ export function createHelpdeskService(deps: ServiceDeps) {
     },
 
     async issueAccessToken(scope: HelpdeskScope, ticketId: string): Promise<string> {
+      const found = await repository.tickets.findById(scope, ticketId);
+      const contact = found && (await repository.contacts.findById(scope, found.contactId));
+      // A token for an address that the account had before would open nothing.
+      if (contact && !(await followAddress(scope, contact))) {
+        throw new HelpdeskError("CONTACT_NOT_FOUND");
+      }
       return repository.transaction(async (tx) => {
         const ticket = await tx.tickets.findById(scope, ticketId);
         if (!ticket) throw new HelpdeskError("TICKET_NOT_FOUND");
@@ -652,11 +757,15 @@ export function createHelpdeskService(deps: ServiceDeps) {
       repository.accessTokens.deleteByTicket(scope, ticketId),
 
     /** Resolves a customer's token to access for exactly one ticket. */
-    async accessFromToken(token: string): Promise<HelpdeskAccess | null> {
-      const record = await repository.accessTokens.findByHash(await sha256(token));
-      if (!record || record.expiresAt.getTime() <= Date.now()) return null;
-      const { scope, contactId, ticketId } = record;
-      return { scope, actor: { type: "customer", contactId, ticketId } };
+    accessFromToken: async (token: string) => accessFromHash(await sha256(token)),
+
+    followAccount,
+
+    /** Takes a new address over to the user's contacts in every scope, and ends their tokens. */
+    async accountChanged(userId: string): Promise<void> {
+      for (const { scope, contact } of (await repository.contacts.listByUser?.(userId)) ?? []) {
+        await followAddress(scope, contact);
+      }
     },
   };
 }

@@ -2,7 +2,15 @@ import { describe, expect, test } from "bun:test";
 import { type BetterAuthOptions, betterAuth, type DBAdapter } from "better-auth";
 import type { HelpdeskOptions } from "../src/index.js";
 import { createBetterAuthRepository } from "../src/repositories/better-auth.js";
-import { codeOf, createOrganization, respell, type TestAuth, type TestUser } from "./harness.js";
+import {
+  codeOf,
+  createOrganization,
+  http,
+  respell,
+  signUp,
+  type TestAuth,
+  type TestUser,
+} from "./harness.js";
 import { organizationOptions } from "./integration-options.js";
 
 /** Organizations and teams on a real database, with the actual `organization()` plugin. */
@@ -62,6 +70,222 @@ export function organizationSuite(
           mine.auth.api.getHelpdeskTicket({ query: { ...query, ticketId: ticket.id }, headers }),
         ),
       ).toBe("TICKET_NOT_FOUND");
+    });
+
+    test("a new address of an account ends its tokens in every organization, and no others", async () => {
+      const auth = instance({ customers: { canSubmit: () => true } });
+      const [user, other] = [await signUp(auth), await signUp(auth)];
+      const organizations = [
+        await createOrganization(auth, crypto.randomUUID()),
+        await createOrganization(auth, crypto.randomUUID()),
+      ];
+      const holds = async ({ headers }: TestUser, organizationId: string) => {
+        const { ticket } = await auth.api.createHelpdeskCustomerTicket({
+          body: { organizationId, subject: "S", body: "B" },
+          headers,
+        });
+        const { accessToken } = await auth.api.issueHelpdeskAccessToken({
+          body: { organizationId, ticketId: ticket.id },
+        });
+        return async () =>
+          (
+            await http(auth, "GET", `/helpdesk/customer/ticket/get?ticketId=${ticket.id}`, {
+              headers: new Headers({ "x-helpdesk-token": accessToken }),
+            })
+          ).status;
+      };
+      const context = await auth.$context;
+      const adapter = context.adapter as unknown as DBAdapter;
+      const email = () => `${crypto.randomUUID()}@example.com`;
+      for (const change of [
+        () => context.internalAdapter.updateUser(user.id, { email: email() }),
+        () =>
+          adapter.update({
+            model: "user",
+            where: [{ field: "id", value: user.id }],
+            update: { email: email() },
+          }),
+      ]) {
+        const reads: (() => Promise<number>)[] = [];
+        for (const { id } of organizations) reads.push(await holds(user, id));
+        for (const { id } of organizations) reads.push(await holds(other, id));
+        const all = () => Promise.all(reads.map((read) => read()));
+        expect(await all()).toEqual([200, 200, 200, 200]);
+        await change();
+        expect(await all()).toEqual([401, 401, 200, 200]);
+      }
+    });
+
+    describe("a ticket change that was under way", () => {
+      type Way = "assigned" | "team" | "admin";
+      const ALL = ["update", "assign"] as const;
+
+      async function world() {
+        let meanwhile = async (): Promise<unknown> => null;
+        const auth = instance({
+          hooks: {
+            beforeTicketUpdate: async () => {
+              const work = meanwhile;
+              meanwhile = async () => null;
+              await work();
+            },
+          },
+        });
+        const { api } = auth;
+        const context = await auth.$context;
+        const adapter = context.adapter as unknown as DBAdapter;
+        const org = await createOrganization(auth, crypto.randomUUID());
+        const { headers } = org.owner;
+        const organizationId = org.id;
+        const team = async (name: string) =>
+          String((await api.createTeam({ body: { name, organizationId }, headers })).id);
+        const [red, blue] = [await team("red"), await team("blue")];
+        const { contact } = await api.createHelpdeskContact({
+          body: { organizationId, email: "c@example.com" },
+          headers,
+        });
+        return {
+          red,
+          blue,
+          during: (work: () => Promise<unknown>) => {
+            meanwhile = work;
+          },
+          /** Somebody who sees a ticket of the red team, for one of three reasons. */
+          async agent(way: Way) {
+            const user = await org.join(way === "admin" ? "admin" : "member");
+            const membership = { teamId: red, userId: user.id, organizationId };
+            if (way === "team") await api.addTeamMember({ body: membership, headers });
+            const { ticket } = await api.createHelpdeskTicket({
+              body: { organizationId, contactId: contact.id, subject: "SUBJECT", body: "B" },
+              headers,
+            });
+            const ticketId = ticket.id;
+            const assigneeId = way === "assigned" ? user.id : null;
+            await api.assignHelpdeskTicket({
+              body: { organizationId, ticketId, teamId: red, assigneeId },
+              headers,
+            });
+            return {
+              id: user.id,
+              read: async () => {
+                const query = { organizationId, ticketId };
+                const now = await api.getHelpdeskTicket({ query, headers });
+                return { subject: now.subject, assigneeId: now.assigneeId, teamId: now.teamId };
+              },
+              attempt: (what: (typeof ALL)[number]) => {
+                const mine = { organizationId, ticketId };
+                const call: Promise<unknown> =
+                  what === "update"
+                    ? api.updateHelpdeskTicket({
+                        body: { ...mine, subject: "LATE" },
+                        headers: user.headers,
+                      })
+                    : // Would leave them the ticket for good.
+                      api.assignHelpdeskTicket({
+                        body: {
+                          ...mine,
+                          assigneeId: way === "admin" ? null : user.id,
+                          teamId: null,
+                        },
+                        headers: user.headers,
+                      });
+                return call.then(
+                  () => "ok",
+                  (error) => error.body?.code ?? error.status ?? String(error),
+                );
+              },
+              /** As a script of the host would. */
+              sql: async (raise: boolean) => {
+                const where = [{ field: "id", value: ticketId }];
+                const model = "helpdeskTicket";
+                const stored = await adapter.findOne<{ version: number }>({ model, where });
+                const version = (stored?.version ?? 0) + 1;
+                const update = { teamId: blue, ...(raise && { version }) };
+                await adapter.update({ model, where, update });
+              },
+              move: () =>
+                api.assignHelpdeskTicket({
+                  body: { organizationId, ticketId, teamId: blue },
+                  headers,
+                }),
+              deleteAccount: () => context.internalAdapter.deleteUser(user.id),
+              leaveOrganization: () =>
+                api.removeMember({
+                  body: { memberIdOrEmail: user.email, organizationId },
+                  headers,
+                }),
+              leaveTeam: () => api.removeTeamMember({ body: membership, headers }),
+            };
+          },
+        };
+      }
+
+      for (const way of ["assigned", "team", "admin"] as const) {
+        test(`is refused if the ticket was given to another team: ${way}`, async () => {
+          const { agent, during, red, blue } = await world();
+          for (const what of ALL) {
+            for (const how of ["plugin", "sql", "sql with version"] as const) {
+              const it = await agent(way);
+              const before = await it.read();
+              expect(before.teamId).toBe(red);
+              during(() => (how === "plugin" ? it.move() : it.sql(how !== "sql")));
+              const answer = await it.attempt(what);
+              // Whoever may see all tickets may still see this one. Only the version can tell them.
+              const accepted = way === "admin" && how === "sql";
+              expect([what, how, answer]).toEqual([what, how, accepted ? "ok" : "TICKET_CONFLICT"]);
+              if (!accepted) expect(await it.read()).toEqual({ ...before, teamId: blue });
+            }
+          }
+        });
+      }
+
+      test("is refused if the ticket was the agent's own and their account is gone", async () => {
+        const { agent, during, red } = await world();
+        for (const what of ALL) {
+          const it = await agent("assigned");
+          during(it.deleteAccount);
+          // To themselves, with foreign keys or without: there is nobody to assign to.
+          expect(await it.attempt(what)).toBe("TICKET_CONFLICT");
+          expect(await it.read()).toEqual({ subject: "SUBJECT", assigneeId: null, teamId: red });
+        }
+      });
+
+      // What docs/SECURITY.md says about requests that are under way.
+      for (const [way, end] of [
+        ["team", "deleteAccount"],
+        ["team", "leaveTeam"],
+        ["team", "leaveOrganization"],
+        ["admin", "deleteAccount"],
+      ] as const) {
+        test(`still ends, and is the last one: ${way}, ${end}`, async () => {
+          const { agent, during, red } = await world();
+          const next = {
+            leaveTeam: "TICKET_NOT_FOUND",
+            leaveOrganization: "HELPDESK_FORBIDDEN",
+            deleteAccount: "UNAUTHORIZED",
+          }[end];
+
+          const it = await agent(way);
+          during(it[end]);
+          expect(await it.attempt("update")).toBe("ok");
+          expect(await it.read()).toEqual({ subject: "LATE", assigneeId: null, teamId: red });
+          expect(await it.attempt("update")).toBe(next);
+
+          const other = await agent(way);
+          during(other[end]);
+          const assigned = await other.attempt("assign");
+          if (end !== "deleteAccount") {
+            // An assignment outlasts the team, whenever it was made. Without a membership, it is of no use.
+            expect([assigned, (await other.read()).assigneeId]).toEqual(["ok", other.id]);
+            expect(await other.attempt("update")).toBe(end === "leaveTeam" ? "ok" : next);
+          } else {
+            // Nobody can assign to an account that is gone, not even its owner.
+            expect(assigned).toBe(way === "team" ? "INVALID_ASSIGNEE" : "ok");
+            expect((await other.read()).assigneeId).toBeNull();
+            expect(await other.attempt("update")).toBe(next);
+          }
+        });
+      }
     });
 
     describe("a restricted agent", () => {

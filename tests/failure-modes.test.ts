@@ -2,6 +2,7 @@ import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
 import type { HelpdeskOptions, HelpdeskRepository } from "../src/index.js";
 import { helpdesk } from "../src/index.js";
+import { sha256 } from "../src/shared/crypto.js";
 import { codeOf, createAuth, repositoryOf, signUp, type TestAuth } from "./harness.js";
 
 /** A helpdesk on SQLite whose repository the test can tamper with. */
@@ -280,4 +281,228 @@ test("a user can be deleted when the helpdesk fails to forget them", async () =>
   const { internalAdapter } = await auth.$context;
   await internalAdapter.deleteUser(user.id);
   expect(await internalAdapter.findUserById(user.id)).toBeNull();
+});
+
+test("without transactions, a token of the old address does not come back when its removal fails", async () => {
+  let broken = false;
+  const { auth } = await tampered((repository) =>
+    withoutTransactions({
+      ...repository,
+      accessTokens: {
+        ...repository.accessTokens,
+        deleteByContact: (scope, id) =>
+          broken
+            ? Promise.reject(new Error("disk"))
+            : repository.accessTokens.deleteByContact(scope, id),
+      },
+    }),
+  );
+  const user = await signUp(auth);
+  const { ticket } = await auth.api.createHelpdeskCustomerTicket({
+    body: { subject: "S", body: "B" },
+    headers: user.headers,
+  });
+  const query = { ticketId: ticket.id };
+  const { accessToken } = await auth.api.issueHelpdeskAccessToken({ body: query });
+  const headers = new Headers({ "x-helpdesk-token": accessToken });
+  const open = () => auth.api.getHelpdeskCustomerTicket({ query, headers });
+  expect((await open()).id).toBe(ticket.id);
+  broken = true;
+  const { internalAdapter } = await auth.$context;
+  await internalAdapter.updateUser(user.id, { email: "moved@example.com" });
+  // The change of the account is not undone.
+  expect(await internalAdapter.findUserById(user.id)).toMatchObject({ email: "moved@example.com" });
+  expect(await codeOf(open)).toBe("HELPDESK_UNAUTHORIZED");
+  broken = false;
+  const next = await auth.api.issueHelpdeskAccessToken({ body: query });
+  headers.set("x-helpdesk-token", next.accessToken);
+  expect((await open()).id).toBe(ticket.id);
+});
+
+test("without transactions, a token for the old address that is stored during the change ends too", async () => {
+  let meanwhile: (() => Promise<unknown>) | undefined;
+  let store = {} as HelpdeskRepository;
+  const { auth } = await tampered((repository) => {
+    store = repository;
+    return withoutTransactions({
+      ...repository,
+      accessTokens: {
+        ...repository.accessTokens,
+        deleteByContact: async (scope, contactId) => {
+          await repository.accessTokens.deleteByContact(scope, contactId);
+          const run = meanwhile;
+          meanwhile = undefined;
+          await run?.();
+        },
+      },
+    });
+  });
+  const user = await signUp(auth);
+  const { ticket } = await auth.api.createHelpdeskCustomerTicket({
+    body: { subject: "S", body: "B" },
+    headers: user.headers,
+  });
+  const scope = { type: "instance", id: "default" } as const;
+  const { contactId } = (await store.tickets.findById(scope, ticket.id)) ?? { contactId: "" };
+  const token = crypto.randomUUID();
+  // As `issueHelpdeskAccessToken` does after it has compared the old address with the account.
+  meanwhile = async () =>
+    store.accessTokens.create(scope, {
+      tokenHash: await sha256(token),
+      ticketId: ticket.id,
+      contactId,
+      expiresAt: new Date(Date.now() + 60_000),
+    });
+  const { internalAdapter } = await auth.$context;
+  await internalAdapter.updateUser(user.id, { email: "moved@example.com" });
+  expect(meanwhile).toBeUndefined();
+  expect((await store.contacts.findById(scope, contactId))?.email).toBe("moved@example.com");
+  const open = auth.api.getHelpdeskCustomerTicket({
+    query: { ticketId: ticket.id },
+    headers: new Headers({ "x-helpdesk-token": token }),
+  });
+  expect(await codeOf(open)).toBe("HELPDESK_UNAUTHORIZED");
+});
+
+test("a token that ends while a message is tried again writes nothing", async () => {
+  let meanwhile: (() => Promise<unknown>) | undefined;
+  const { auth } = await tampered((repository) => ({
+    ...repository,
+    transaction: (work) =>
+      repository
+        .transaction((tx) =>
+          work({
+            ...tx,
+            tickets: {
+              ...tx.tickets,
+              // The first attempt meets somebody else's write.
+              update: async (...change) => {
+                if (!meanwhile) return tx.tickets.update(...change);
+                return null;
+              },
+            },
+          }),
+        )
+        .catch(async (error) => {
+          await meanwhile?.();
+          meanwhile = undefined;
+          throw error;
+        }),
+  }));
+  const user = await signUp(auth);
+  const { ticket, conversation } = await auth.api.createHelpdeskCustomerTicket({
+    body: { subject: "S", body: "B" },
+    headers: user.headers,
+  });
+  const { accessToken } = await auth.api.issueHelpdeskAccessToken({
+    body: { ticketId: ticket.id },
+  });
+  const { adapter } = await auth.$context;
+  meanwhile = () =>
+    adapter.update({
+      model: "user",
+      where: [{ field: "id", value: user.id }],
+      update: { email: "moved@example.com" },
+    });
+  const send = auth.api.sendHelpdeskCustomerMessage({
+    body: { conversationId: conversation.id, body: "Late" },
+    headers: new Headers({ "x-helpdesk-token": accessToken }),
+  });
+  expect(await codeOf(send)).toBe("HELPDESK_UNAUTHORIZED");
+  const { items } = await auth.api.listHelpdeskMessages({
+    query: { conversationId: conversation.id },
+    headers: user.headers,
+  });
+  expect(items.map(({ body }) => body)).toEqual(["B"]);
+});
+
+test("an outdated look at a contact does not delete the token somebody else has issued since", async () => {
+  let meanwhile: (() => Promise<unknown>) | undefined;
+  const { auth } = await tampered((repository) => ({
+    ...repository,
+    contacts: {
+      ...repository.contacts,
+      listByUser: async (userId) => {
+        const found = (await repository.contacts.listByUser?.(userId)) ?? [];
+        await meanwhile?.();
+        return found;
+      },
+    },
+  }));
+  const user = await signUp(auth);
+  const { ticket } = await auth.api.createHelpdeskCustomerTicket({
+    body: { subject: "S", body: "B" },
+    headers: user.headers,
+  });
+  const query = { ticketId: ticket.id };
+  let accessToken = "";
+  meanwhile = async () => {
+    ({ accessToken } = await auth.api.issueHelpdeskAccessToken({ body: query }));
+  };
+  const { internalAdapter } = await auth.$context;
+  await internalAdapter.updateUser(user.id, { email: "moved@example.com" });
+  const headers = new Headers({ "x-helpdesk-token": accessToken });
+  expect((await auth.api.getHelpdeskCustomerTicket({ query, headers })).id).toBe(ticket.id);
+});
+
+for (const foreignKeys of ["ON", "OFF"]) {
+  for (const known of [true, false]) {
+    test(`an account that is deleted while \`canSubmit\` runs files nothing: ${known ? "known" : "new"} contact, foreign keys ${foreignKeys}`, async () => {
+      let meanwhile: (() => Promise<unknown>) | undefined;
+      const { auth, database } = await tampered((repository) => repository, {
+        customers: {
+          canSubmit: async () => {
+            await meanwhile?.();
+            return true;
+          },
+        },
+      });
+      database.run(`PRAGMA foreign_keys = ${foreignKeys}`);
+      const user = await signUp(auth);
+      const file = () =>
+        auth.api.createHelpdeskCustomerTicket({
+          body: { subject: "S", body: "B" },
+          headers: user.headers,
+        });
+      if (known) await file();
+      const { internalAdapter } = await auth.$context;
+      meanwhile = () => internalAdapter.deleteUser(user.id);
+      expect(await codeOf(file)).toBe("HELPDESK_UNAUTHORIZED");
+      const count = (sql: string) => database.query(`SELECT count(*) AS n FROM ${sql}`).get();
+      expect(count("helpdeskTicket")).toEqual({ n: known ? 1 : 0 });
+      // Or nobody could merge or change the contact any more.
+      expect(count("helpdeskContact WHERE userId IS NOT NULL")).toEqual({ n: 0 });
+    });
+  }
+}
+
+test("updating a user that does not exist is no error because of the helpdesk", async () => {
+  // Better Auth 1.7.21 runs the hook all the same, with null.
+  const { internalAdapter } = await (await createAuth()).$context;
+  expect(await internalAdapter.updateUser("missing", { name: "X" })).toBeNull();
+});
+
+test("an agent with `ticket:read` still changes their ticket if their account is deleted meanwhile", async () => {
+  // docs/SECURITY.md, "Requests that are under way". They may see every ticket, whoever has it.
+  let meanwhile: (() => Promise<unknown>) | undefined;
+  const { auth } = await tampered((repository) => repository, {
+    hooks: { beforeTicketUpdate: async () => void (await meanwhile?.()) },
+  });
+  const [agent, customer] = [await signUp(auth), await signUp(auth)];
+  const { ticket } = await auth.api.createHelpdeskCustomerTicket({
+    body: { subject: "S", body: "B" },
+    headers: customer.headers,
+  });
+  const ticketId = ticket.id;
+  await auth.api.assignHelpdeskTicket({
+    body: { ticketId, assigneeId: agent.id },
+    headers: agent.headers,
+  });
+  const { internalAdapter } = await auth.$context;
+  meanwhile = () => internalAdapter.deleteUser(agent.id);
+  const late = auth.api.updateHelpdeskTicket({
+    body: { ticketId, subject: "Late" },
+    headers: agent.headers,
+  });
+  expect(await late).toMatchObject({ subject: "Late", assigneeId: null });
 });

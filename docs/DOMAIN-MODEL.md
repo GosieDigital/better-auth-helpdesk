@@ -24,7 +24,7 @@ Scope ─┬─ Contact ──< Ticket ──< Conversation ──< Message
 | **Message**        | Written by an agent or a contact. Immutable.                                                           |
 | **Internal note**  | A message with visibility `internal`, for agents only.                                                 |
 | **Assignment**     | The agent and/or team on a ticket: two fields and a `ticket.assigned` event, not an entity.            |
-| **Access token**   | Opens one ticket for its contact.                                                                      |
+| **Access token**   | Opens one ticket for its contact, while the contact's account, if any, has the same address.           |
 
 Avoid "user" for a customer and "customer" for an organization.
 
@@ -42,11 +42,12 @@ assignee is deleted or its contact merged. Send it back as
 still fails rather than overwrite a write that lands at the same moment.
 
 **Assignee** must be an agent of the scope with `ticket:read` or `ticket:read-assigned` when assigned. Losing the role later does
-not unassign their tickets.
+not unassign their tickets, and neither does leaving the team.
 
 **Contact identity** is unique per scope: `user:<id>` for signed-in customers, `email:<sha256 of the address>`
 otherwise. The two never become one automatically: typing an address does not prove owning it.
-A user's contact takes over their current name and email whenever they file a ticket, not in between.
+A user's contact takes over their current name and email whenever they file a ticket. A new email it also gets as soon as
+Better Auth changes it, and [the tokens for the old one end](SECURITY.md#customers).
 
 An agent can change name and address of a contact without an account. A new address is a new claim: it is not verified,
 and the old tokens end.

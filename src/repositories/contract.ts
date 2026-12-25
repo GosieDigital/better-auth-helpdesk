@@ -136,6 +136,12 @@ export interface HelpdeskRepository {
     erase(scope: HelpdeskScope, id: string): Promise<number | null>;
     findByIdentityKey(scope: HelpdeskScope, identityKey: string): Promise<Contact | null>;
     /**
+     * *System.* Every contact with this `userId`, in all scopes. Optional: without it, the contacts
+     * of an account whose address changes follow, and lose their tokens, only when the user files
+     * the next ticket or a token is issued. Until then such tokens are refused, but stay stored.
+     */
+    listByUser?(userId: string): Promise<{ scope: HelpdeskScope; contact: Contact }[]>;
+    /**
      * Newest first, without merged and anonymized contacts. With `mergedIntoId`, only those that
      * were merged into this one.
      */

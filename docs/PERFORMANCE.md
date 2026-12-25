@@ -4,12 +4,12 @@
 
 `bun run size`, which also fails the build when the gzip budget is exceeded.
 
-|                     | ESM      | Minified | Gzip     | Budget   |
-| ------------------- | -------- | -------- | -------- | -------- |
-| `index.js` (server) | 96.6 KiB | 54.7 KiB | 15.9 KiB | 16.1 KiB |
-| `client.js`         | 1.1 KiB  | 0.8 KiB  | 0.3 KiB  | 0.7 KiB  |
+|                     | ESM       | Minified | Gzip     | Budget   |
+| ------------------- | --------- | -------- | -------- | -------- |
+| `index.js` (server) | 100.8 KiB | 56.8 KiB | 16.6 KiB | 20.0 KiB |
+| `client.js`         | 1.1 KiB   | 0.8 KiB  | 0.3 KiB  | 0.7 KiB  |
 
-Type declarations: 165.7 KiB. No CommonJS output ([why](DECISIONS/0006-dependencies-and-esm.md)).
+Type declarations: 167.2 KiB. No CommonJS output ([why](DECISIONS/0006-dependencies-and-esm.md)).
 
 |                                                       | Count                                                  |
 | ----------------------------------------------------- | ------------------------------------------------------ |
@@ -18,7 +18,7 @@ Type declarations: 165.7 KiB. No CommonJS output ([why](DECISIONS/0006-dependenc
 | Packages added to an application that has Better Auth | 1, this one: `zod` and `better-call` are already there |
 
 The server budget was 11,000 bytes for 0.0.1, then 11,500 after its reviews. 0.0.3 raised it to 16,500 for restricted
-agents, ticket numbers and the contact lifecycle: 4.8 KiB more, measured when they were finished.
+agents, ticket numbers and the contact lifecycle: 4.8 KiB more, measured when they were finished. For 0.0.4 it is 20,480. That is a ceiling for the whole release, not a target.
 
 A build takes about 0.3 seconds.
 
@@ -51,6 +51,11 @@ What the numbers say:
 
 - Each request with a session reads the user's row once more, by its primary key, because the copy in a session can be stale.
   That costs about as much as the line "find ticket: bare adapter". The table is from before this read was added.
+- A request with an access token reads the contact and its account, or without an account the contact's identity, and then
+  the token once more, each by an index. Sending a message does so twice.
+- A signed-in user who files a ticket has their row read once more after `canSubmit`, and again after each update of their
+  contact.
+- Changing a user in Better Auth looks up their contacts by an index.
 - Restricting an agent to assigned tickets costs nothing measurable. `ticket:read-team` adds two queries to each request,
   one for the memberships and one for the teams.
 - Filing takes one more lock and one counter update than in 0.0.2. **Tickets of one scope are stored one after the other,**

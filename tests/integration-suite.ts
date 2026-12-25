@@ -7,7 +7,8 @@ import {
   helpdesk,
 } from "../src/index.js";
 import { createBetterAuthRepository } from "../src/repositories/better-auth.js";
-import { codeOf, respell, signUp } from "./harness.js";
+import { sha256 } from "../src/shared/crypto.js";
+import { codeOf, http, respell, signUp } from "./harness.js";
 import { integrationOptions } from "./integration-options.js";
 import { repositoryContract } from "./repository-contract.js";
 
@@ -792,6 +793,568 @@ export function integrationSuite(
       for (const record of stored) await store.outbox.complete(record);
     });
 
+    describe("a token of an account that changes its address", () => {
+      type Helpdesk = Awaited<ReturnType<typeof instance>>;
+      const address = () => `${crypto.randomUUID()}@example.com`;
+
+      /** A user with a ticket and a token for it, as a host would put it into a mail. */
+      async function holder(options?: HelpdeskOptions) {
+        const auth = instance(options);
+        const context = await auth.$context;
+        // Last: the adapters of Drizzle and Prisma use the tables of the newest instance, and with
+        // `repository` there are none of ours.
+        const stored = (await instance().$context).adapter;
+        const user = await signUp(auth, address());
+        const adapter = context.adapter as unknown as DBAdapter;
+        const { ticket, conversation } = await auth.api.createHelpdeskCustomerTicket({
+          body: { subject: "S", body: "B" },
+          headers: user.headers,
+        });
+        const ticketId = ticket.id;
+        const issue = async () =>
+          (await auth.api.issueHelpdeskAccessToken({ body: { ticketId } })).accessToken;
+        const token = await issue();
+        const open = async (key = token) =>
+          http(auth, "GET", `/helpdesk/customer/ticket/get?ticketId=${ticketId}`, {
+            headers: new Headers({ "x-helpdesk-token": key }),
+          });
+        const read = async (key = token) => (await open(key)).status;
+        const send = (body: string) =>
+          http(auth, "POST", "/helpdesk/customer/message/send", {
+            headers: new Headers({ "x-helpdesk-token": token }),
+            body: { conversationId: conversation.id, body },
+          });
+        const messages = async () =>
+          (
+            await auth.api.listHelpdeskMessages({
+              query: { conversationId: conversation.id },
+              headers: user.headers,
+            })
+          ).items
+            .map(({ body }) => body)
+            .sort();
+        /** Not through Better Auth, so that no hook runs. */
+        const directly = (email: string) =>
+          adapter.update({
+            model: "user",
+            where: [{ field: "id", value: user.id }],
+            update: { email },
+          });
+        const tokens = () =>
+          stored.count({
+            model: "helpdeskAccessToken",
+            where: [{ field: "ticketId", value: ticketId }],
+          });
+        const contact = async () => {
+          const { contactId } = await auth.api.getHelpdeskTicket({
+            query: { ticketId },
+            headers: user.headers,
+          });
+          return auth.api.getHelpdeskContact({ query: { contactId }, headers: user.headers });
+        };
+        expect([await read(), await tokens()]).toEqual([200, 1]);
+        return {
+          auth: auth as Helpdesk,
+          adapter,
+          context,
+          user,
+          ticketId,
+          conversationId: conversation.id,
+          token,
+          issue,
+          open,
+          read,
+          send,
+          messages,
+          directly,
+          tokens,
+          contact,
+        };
+      }
+
+      for (const way of ["/change-email", "updateUser"] as const) {
+        test(`ends with ${way}, and the contact follows`, async () => {
+          const { auth, context, user, issue, read, tokens, contact } = await holder();
+          const email = address();
+          if (way === "updateUser") await context.internalAdapter.updateUser(user.id, { email });
+          else {
+            const { status } = await http(auth, "POST", way, {
+              headers: user.headers,
+              body: { newEmail: email },
+            });
+            expect(status).toBe(200);
+          }
+          expect([await read(), await tokens()]).toEqual([401, 0]);
+          expect((await contact()).email).toBe(email);
+          expect(await read(await issue())).toBe(200);
+          // Their session still shows them their tickets.
+          const own = await auth.api.listHelpdeskCustomerTickets({ headers: user.headers });
+          expect(own.items).toHaveLength(1);
+        });
+      }
+
+      test("stays valid for the new address when a ticket is filed with the old one meanwhile", async () => {
+        let meanwhile: (() => Promise<unknown>) | undefined;
+        const { auth, context, user, issue, read, contact } = await holder({
+          customers: {
+            canSubmit: async () => {
+              const change = meanwhile;
+              meanwhile = undefined;
+              await change?.();
+              return true;
+            },
+          },
+        });
+        const email = address();
+        let next = "";
+        meanwhile = async () => {
+          await context.internalAdapter.updateUser(user.id, { email });
+          next = await issue();
+        };
+        await auth.api.createHelpdeskCustomerTicket({
+          body: { subject: "Second", body: "B" },
+          headers: user.headers,
+        });
+        expect([(await contact()).email, await read(next), await read()]).toEqual([
+          email,
+          200,
+          401,
+        ]);
+      });
+
+      /** Something that happens once, at an exact moment of a request that is under way. */
+      async function interrupted() {
+        const store = await repository();
+        const steps: Partial<
+          Record<
+            "token found" | "before contact" | "contact found" | "before write" | "before deletion",
+            () => unknown
+          >
+        > = {};
+        const reach = async (step: keyof typeof steps) => {
+          const run = steps[step];
+          delete steps[step];
+          await run?.();
+        };
+        const tampered: HelpdeskRepository = {
+          ...store,
+          accessTokens: {
+            ...store.accessTokens,
+            findByHash: async (hash) => {
+              const found = await store.accessTokens.findByHash(hash);
+              await reach("token found");
+              return found;
+            },
+          },
+          contacts: {
+            ...store.contacts,
+            findOrCreate: async (...input) => {
+              await reach("before contact");
+              const found = await store.contacts.findOrCreate(...input);
+              await reach("contact found");
+              return found;
+            },
+          },
+          transaction: async (work) => {
+            await reach("before write");
+            return store.transaction((tx) =>
+              work({
+                ...tx,
+                accessTokens: {
+                  ...tx.accessTokens,
+                  deleteByContact: async (...input) => {
+                    await reach("before deletion");
+                    return tx.accessTokens.deleteByContact(...input);
+                  },
+                },
+              }),
+            );
+          },
+        };
+        const it = await holder({ repository: tampered, customers: { canSubmit: () => true } });
+        const file = () =>
+          it.auth.api.createHelpdeskCustomerTicket({
+            body: { subject: "Next", body: "B" },
+            headers: it.user.headers,
+          });
+        return { ...it, steps, file };
+      }
+
+      test("opens nothing while a new ticket takes over an address that changed long ago", async () => {
+        const { directly, steps, file, read } = await interrupted();
+        await directly(address());
+        expect(await read()).toBe(401);
+        steps["token found"] = file;
+        expect(await read()).toBe(401);
+        expect(steps).toEqual({});
+      });
+
+      test("stays valid whenever the address changes while a ticket is filed", async () => {
+        const { context, user, issue, steps, file, read, contact } = await interrupted();
+        for (const step of ["before contact", "contact found"] as const) {
+          const email = address();
+          let next = "";
+          steps[step] = async () => {
+            await context.internalAdapter.updateUser(user.id, { email });
+            next = await issue();
+          };
+          await file();
+          expect([step, (await contact()).email, await read(next)]).toEqual([step, email, 200]);
+        }
+      });
+
+      test("does not keep a ticket from taking over the name when it is issued meanwhile", async () => {
+        const { adapter, user, issue, steps, file, read, contact } = await interrupted();
+        await adapter.update({
+          model: "user",
+          where: [{ field: "id", value: user.id }],
+          update: { email: address(), name: "New name" },
+        });
+        let next = "";
+        steps["contact found"] = async () => {
+          next = await issue();
+        };
+        await file();
+        expect([(await contact()).name, await read(next)]).toEqual(["New name", 200]);
+      });
+
+      test("stays valid for the new address when two requests take it over at once", async () => {
+        const { context, user, issue, steps, read, contact } = await interrupted();
+        // The first one holds the contact, so the second one waits, and issues its token afterwards.
+        // Without the lock, the first would delete that token and then find out that it is late.
+        const reached = Promise.withResolvers<void>();
+        const issuing = reached.promise.then(issue);
+        steps["before deletion"] = async () => {
+          reached.resolve();
+          await Promise.race([issuing, Bun.sleep(300)]);
+        };
+        const email = address();
+        await context.internalAdapter.updateUser(user.id, { email });
+        expect(steps).toEqual({});
+        expect([await read(await issuing), (await contact()).email]).toEqual([200, email]);
+      });
+
+      test("the contact follows an account that gets its old address back at once", async () => {
+        const { context, directly, user, steps, file, contact } = await interrupted();
+        const { email } = await contact();
+        const back = () => context.internalAdapter.updateUser(user.id, { email });
+        steps["before write"] = back;
+        await context.internalAdapter.updateUser(user.id, { email: address() });
+        expect((await contact()).email).toBe(email);
+
+        await directly(address());
+        steps["before write"] = back;
+        await file();
+        expect((await contact()).email).toBe(email);
+        expect(steps).toEqual({});
+      });
+
+      test("does not get the first answer to a repeated message once it has ended", async () => {
+        let meanwhile: (() => Promise<unknown>) | undefined;
+        const { auth, context, user, token, conversationId } = await holder({
+          hooks: {
+            beforeMessageSend: async () => {
+              const change = meanwhile;
+              meanwhile = undefined;
+              await change?.();
+            },
+          },
+        });
+        const send = async () =>
+          (
+            await http(auth, "POST", "/helpdesk/customer/message/send", {
+              headers: new Headers({ "x-helpdesk-token": token }),
+              body: { conversationId, body: "Once", idempotencyKey: "repeated-key" },
+            })
+          ).status;
+        const answers: number[] = [];
+        meanwhile = async () => {
+          answers.push(await send(), await send());
+          await context.internalAdapter.updateUser(user.id, { email: address() });
+        };
+        answers.push(await send());
+        expect(answers).toEqual([200, 200, 401]);
+      });
+
+      test("ends at once if the row is changed without a hook, and is removed later", async () => {
+        const first = await holder();
+        await first.directly(address());
+        expect([await first.read(), await first.tokens()]).toEqual([401, 1]);
+        // By the next token,
+        const next = await first.issue();
+        expect([await first.read(), await first.read(next), await first.tokens()]).toEqual([
+          401, 200, 1,
+        ]);
+        // or the next ticket.
+        const email = address();
+        await first.directly(email);
+        await first.auth.api.createHelpdeskCustomerTicket({
+          body: { subject: "S", body: "B" },
+          headers: first.user.headers,
+        });
+        expect([await first.read(next), await first.tokens()]).toEqual([401, 0]);
+        expect((await first.contact()).email).toBe(email);
+      });
+
+      test("opens nothing for a request that began after the change", async () => {
+        const { context, directly, user, read } = await holder();
+        for (const change of [
+          (email: string) => context.internalAdapter.updateUser(user.id, { email }),
+          directly,
+        ]) {
+          let changed = false;
+          const late: number[] = [];
+          const reader = async () => {
+            for (let left = 5; left > 0; ) {
+              const began = changed;
+              const status = await read();
+              if (!began) continue;
+              late.push(status);
+              left--;
+            }
+          };
+          const readers = times(6, reader);
+          await Bun.sleep(10);
+          await change(address());
+          changed = true;
+          await readers;
+          expect(new Set(late)).toEqual(new Set([401]));
+        }
+      });
+
+      for (const way of ["address", "revocation", "deletion"] as const) {
+        test(`writes nothing if it ended during the hook of a message: ${way}`, async () => {
+          let meanwhile = async (): Promise<unknown> => null;
+          const it = await holder({
+            hooks: { beforeMessageSend: async () => void (await meanwhile()) },
+          });
+          expect((await it.send("before")).status).toBe(200);
+          const { version } = await it.auth.api.getHelpdeskTicket({
+            query: { ticketId: it.ticketId },
+            headers: it.user.headers,
+          });
+          const { id: contactId } = await it.contact();
+          meanwhile = () =>
+            way === "address"
+              ? it.directly(address())
+              : way === "revocation"
+                ? it.auth.api.revokeHelpdeskAccessTokens({ body: { ticketId: it.ticketId } })
+                : it.auth.api.deleteHelpdeskContact({
+                    body: { contactId, mode: "anonymize" },
+                    headers: it.user.headers,
+                  });
+          const { status, json } = await it.send("late");
+          expect([status, json.code]).toEqual([401, "HELPDESK_UNAUTHORIZED"]);
+          expect(await it.messages()).toEqual(["B", "before"]);
+          const after = await it.auth.api.getHelpdeskTicket({
+            query: { ticketId: it.ticketId },
+            headers: it.user.headers,
+          });
+          expect(after.version).toBe(version);
+        });
+      }
+
+      test("ends too if it is being issued while the address changes", async () => {
+        const { context, user, ticketId, contact, open } = await holder();
+        const store = await repository();
+        const scope = { type: "instance", id: "default" } as const;
+        const { id: contactId } = await contact();
+        const token = crypto.randomUUID();
+        const locked = Promise.withResolvers<void>();
+        // As `issueHelpdeskAccessToken` does after it has read the old address.
+        const issuing = store.transaction(async (tx) => {
+          await tx.contacts.lock(scope, contactId);
+          await tx.accessTokens.create(scope, {
+            tokenHash: await sha256(token),
+            ticketId,
+            contactId,
+            expiresAt: new Date(Date.now() + 60_000),
+          });
+          locked.resolve();
+          if (!name.includes("SQLite")) await Bun.sleep(100);
+        });
+        await (name.includes("SQLite") ? issuing : locked.promise);
+        await context.internalAdapter.updateUser(user.id, { email: address() });
+        await issuing;
+        expect(await store.accessTokens.findByHash(await sha256(token))).toBeNull();
+        expect((await open(token)).status).toBe(401);
+      });
+
+      test("opens nothing for a contact that was anonymized, even if it is left behind", async () => {
+        const { auth, user, ticketId, contact, open } = await holder();
+        const { id: contactId } = await contact();
+        const body = { contactId, mode: "anonymize" } as const;
+        await auth.api.deleteHelpdeskContact({ body, headers: user.headers });
+        const token = crypto.randomUUID();
+        const store = await repository();
+        await store.accessTokens.create(
+          { type: "instance", id: "default" },
+          {
+            tokenHash: await sha256(token),
+            ticketId,
+            contactId,
+            expiresAt: new Date(Date.now() + 60_000),
+          },
+        );
+        expect((await open(token)).status).toBe(401);
+      });
+
+      test("stays if only the name changes, or the spelling of the address", async () => {
+        const { context, directly, user, read, tokens } = await holder();
+        await context.internalAdapter.updateUser(user.id, { name: "Renamed" });
+        await directly(user.email.toUpperCase());
+        expect([await read(), await tokens()]).toEqual([200, 1]);
+      });
+
+      test("opens nothing while the account cannot be read, or is not there", async () => {
+        const { context, issue, open, send, messages } = await holder();
+        const { adapter } = context;
+        const { findOne } = adapter;
+        const accounts = (answer: () => Promise<null>) => {
+          adapter.findOne = ((query: { model: string }) =>
+            query.model === "user"
+              ? answer()
+              : findOne(query as never)) as unknown as typeof findOne;
+        };
+        try {
+          accounts(() => Promise.reject(new Error("database gone")));
+          for (const { status, text } of [await open(), await send("late")]) {
+            expect(status).toBe(500);
+            expect(text).not.toContain("ticket");
+          }
+          expect(await codeOf(issue())).toContain("database gone");
+          accounts(() => Promise.resolve(null));
+          expect([(await open()).status, (await send("late")).status]).toEqual([401, 401]);
+          expect(await codeOf(issue())).toBe("CONTACT_NOT_FOUND");
+        } finally {
+          adapter.findOne = findOne;
+        }
+        expect([(await open()).status, await messages()]).toEqual([200, ["B"]]);
+      });
+
+      test("is found in every scope, also with more contacts than fit on a page", async () => {
+        const store = await repository();
+        const { contacts } = store;
+        const { context, user } = await holder();
+        const email = user.email;
+        const add = (id: string, userId: string | null) =>
+          contacts.findOrCreate(
+            { type: "organization", id },
+            {
+              email,
+              emailVerified: false,
+              name: null,
+              userId,
+              identityKey: `test:${crypto.randomUUID()}`,
+              createdAt: new Date(),
+            },
+          );
+        const other = await signUp(instance(), address());
+        await add("not-theirs", other.id);
+        await add("nobody", null);
+        const scopes = Array.from({ length: 120 }, (_, index) => `scope-${index}`);
+        for (const id of scopes) await add(id, user.id);
+        const found = (await contacts.listByUser?.(user.id)) ?? [];
+        expect(found.map(({ scope }) => scope.id).sort()).toEqual(["default", ...scopes].sort());
+        for (const { scope, contact } of found) {
+          expect(await contacts.findById(scope, contact.id)).toEqual(contact);
+        }
+        const now = address();
+        await context.internalAdapter.updateUser(user.id, { email: now });
+        const after = (await contacts.listByUser?.(user.id)) ?? [];
+        expect([after.length, ...new Set(after.map(({ contact }) => contact.email))]).toEqual([
+          121,
+          now,
+        ]);
+      });
+
+      test("does not come back when the account is deleted, and a visitor's stays", async () => {
+        for (const move of [false, true]) {
+          const { context, adapter, user, directly, read, issue, tokens } = await holder();
+          if (move) await directly(address());
+          const where = [{ field: "id", value: user.id }];
+          // By SQL, a foreign key takes the user off the contact. No hook runs.
+          if (move) await adapter.delete({ model: "user", where });
+          else await context.internalAdapter.deleteUser(user.id);
+          await (await repository()).forgetUser(user.id);
+          expect([await tokens(), await read()]).toEqual([1, 401]);
+          expect(await codeOf(issue())).toBe("CONTACT_NOT_FOUND");
+        }
+        // Unless an agent says whose tickets they are now, as docs/SECURITY.md describes.
+        const gone = await holder();
+        const { id: sourceId } = await gone.contact();
+        const agent = await signUp(gone.auth, address());
+        await gone.context.internalAdapter.deleteUser(gone.user.id);
+        const { contact } = await gone.auth.api.createHelpdeskContact({
+          body: { email: gone.user.email },
+          headers: agent.headers,
+        });
+        await gone.auth.api.mergeHelpdeskContacts({
+          body: { sourceId, targetId: contact.id },
+          headers: agent.headers,
+        });
+        expect([await gone.read(await gone.issue()), await gone.read()]).toEqual([200, 401]);
+
+        const { api } = instance({ customers: { allowAnonymous: true } });
+        const { ticket, accessToken } = await api.createHelpdeskCustomerTicket({
+          body: { email: address(), subject: "S", body: "B" },
+        });
+        const query = { ticketId: ticket.id };
+        const next = await api.issueHelpdeskAccessToken({ body: query });
+        for (const token of [accessToken, next.accessToken]) {
+          const headers = new Headers({ "x-helpdesk-token": token ?? "" });
+          expect((await api.getHelpdeskCustomerTicket({ query, headers })).id).toBe(ticket.id);
+        }
+      });
+
+      test("ends, and the contact ends up right, although two changes overlap", async () => {
+        const [middle, last] = [address(), address()];
+        let overlap = async () => {};
+        const own = await repository();
+        const it = await holder({
+          repository: {
+            ...own,
+            transaction: async (work) => {
+              const now = overlap;
+              overlap = async () => {};
+              await now();
+              return own.transaction(work);
+            },
+          },
+        });
+        const { user, context, read } = it;
+        overlap = async () => {
+          // Better Auth's second change, with its hook, while the first one's hook is at work.
+          await context.internalAdapter.updateUser(user.id, { email: last, emailVerified: true });
+          // And somebody who had read the account in between.
+          const found = (await own.contacts.listByUser?.(user.id)) ?? [];
+          for (const { scope, contact } of found) {
+            await own.contacts.update(scope, contact.id, { email: middle }, contact);
+          }
+        };
+        await context.internalAdapter.updateUser(user.id, { email: middle });
+        expect(await read()).toBe(401);
+        expect(await it.contact()).toMatchObject({ email: last, emailVerified: true });
+      });
+
+      test("ends too with a repository that cannot list the contacts of a user", async () => {
+        const { contacts, ...own } = await repository();
+        const { listByUser: _, ...old } = contacts;
+        const { context, user, auth, read, tokens, issue } = await holder({
+          repository: { ...own, contacts: old },
+        });
+        await context.internalAdapter.updateUser(user.id, { email: address() });
+        // By the check alone.
+        expect([await read(), await tokens()]).toEqual([401, 1]);
+        await auth.api.createHelpdeskCustomerTicket({
+          body: { subject: "S", body: "B" },
+          headers: user.headers,
+        });
+        expect(await tokens()).toBe(0);
+        expect(await read(await issue())).toBe(200);
+      });
+    });
+
     test("a user who is deleted while they get a ticket does not stay on it", async () => {
       let meanwhile = async () => {};
       const auth = instance({ hooks: { beforeTicketUpdate: () => meanwhile() } });
@@ -808,6 +1371,43 @@ export function integrationSuite(
       const query = { ticketId: ticket.id };
       expect((await auth.api.getHelpdeskTicket({ query, headers })).assigneeId).toBeNull();
     });
+
+    for (const key of [undefined, "same-key"]) {
+      const title = `an agent who is deleted while they file a ticket does not stay on it, key: ${key}`;
+      test(title, async () => {
+        let meanwhile = async () => {};
+        const auth = instance({
+          agents: {
+            resolveRoles: ({ user }) => (user.name === "restricted" ? "restricted" : "admin"),
+          },
+          hooks: { beforeTicketCreate: () => meanwhile() },
+        });
+        const { headers } = await signUp(auth, `${crypto.randomUUID()}@example.com`);
+        const leaver = await signUp(auth, `restricted@${crypto.randomUUID()}.example.com`);
+        const { ticket } = await auth.api.ingestHelpdeskTicket({
+          body: { email: `${crypto.randomUUID()}@example.com`, subject: "S", body: "B" },
+        });
+        const { contactId, id: ticketId } = ticket;
+        // They may only file for a contact they can see.
+        await auth.api.assignHelpdeskTicket({ body: { ticketId, assigneeId: leaver.id }, headers });
+        const { internalAdapter } = await auth.$context;
+        const file = (idempotencyKey?: string) =>
+          auth.api.createHelpdeskTicket({
+            body: {
+              contactId,
+              subject: "Late",
+              body: "B",
+              ...(idempotencyKey && { idempotencyKey }),
+            },
+            headers: leaver.headers,
+          });
+        expect((await file()).ticket.assigneeId).toBe(leaver.id);
+        meanwhile = () => internalAdapter.deleteUser(leaver.id);
+        expect(await outcome(file(key))).toBe("INVALID_ASSIGNEE");
+        const { items } = await auth.api.listHelpdeskTickets({ query: { contactId }, headers });
+        expect(items.map(({ assigneeId }) => assigneeId)).toEqual(items.map(() => null));
+      });
+    }
 
     test.if(respell("a", name, generateId) !== null)(
       "another spelling of an id does the same as the stored one",
