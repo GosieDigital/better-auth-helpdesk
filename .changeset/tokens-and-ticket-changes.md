@@ -12,16 +12,26 @@ Access tokens end with the address they were issued for, and a ticket is only ch
 - **When an account is deleted, its tokens end too,** and `issueHelpdeskAccessToken` answers `CONTACT_NOT_FOUND` for its
   contact. Nobody can tell any more whether the account had left the address. Tokens of visitors stay.
 - **After the update,** tokens of accounts that have changed their address and filed no ticket since stop working.
-- **Delete the older tokens of accounts once,** when no instance runs 0.0.3 any more. If somebody changed their address under
-  0.0.3 and then filed a ticket, a token that was sent to the old address still works, and nothing in the database shows it:
+- **Revoke the tokens of all accounts once,** after the last process that runs 0.0.3 has stopped. If somebody changed their
+  address under 0.0.3 and then filed a ticket, a token that was sent to the old address still works, and nothing in the
+  database shows which ones these are. So the statement deletes **every** token of a contact that belongs to an account,
+  **also those that are valid and in use:**
 
   ```sql
+  -- SQLite and MySQL
   DELETE FROM helpdeskAccessToken
   WHERE contactId IN (SELECT id FROM helpdeskContact WHERE userId IS NOT NULL);
+
+  -- PostgreSQL
+  DELETE FROM "helpdeskAccessToken"
+  WHERE "contactId" IN (SELECT "id" FROM "helpdeskContact" WHERE "userId" IS NOT NULL);
   ```
 
-  Use the names of your tables and columns, and quote them on PostgreSQL. Tokens of visitors are not touched. If you send
-  tokens to people with an account, issue new ones.
+  - These are the names that Better Auth's own migration and Prisma use. A schema that `auth generate` wrote for Drizzle has
+    `helpdesk_access_token`, `helpdesk_contact`, `contact_id` and `user_id`. Use your own if you have changed them.
+  - **Issue new tokens** to people with an account who still need one. Whoever signs in sees their tickets without a token.
+  - Tokens of visitors, who have no account, are not affected.
+  - Do this once. If a process with 0.0.3 still runs, it can leave such tokens behind again. This version does not.
 - **When you send a token, issue it first and read the contact's address after that.** Issuing takes over the account's current
   address. An address you read before may be the old one.
 

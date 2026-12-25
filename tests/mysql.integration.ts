@@ -4,6 +4,7 @@ import { createPool } from "mysql2/promise";
 import { organizationOptions } from "./integration-options.js";
 import { integrationSuite } from "./integration-suite.js";
 import { organizationSuite } from "./organization-suite.js";
+import { CLEANUP, tokenCleanupTest } from "./token-cleanup.js";
 
 // Needs a server, like postgres.integration.ts. Works in its own databases.
 const uri = process.env.TEST_MYSQL_URL;
@@ -27,6 +28,12 @@ for (const generateId of [undefined, "serial"] as const) {
   await (await getMigrations(options)).runMigrations();
   integrationSuite(`MySQL, ${generateId ?? "default"} ids`, pool, generateId);
   organizationSuite(`MySQL, ${generateId ?? "default"} ids`, pool, generateId);
+  tokenCleanupTest(
+    `MySQL, ${generateId ?? "default"} ids`,
+    pool,
+    () => pool.query(CLEANUP),
+    generateId,
+  );
 
   test(`nothing remains to migrate with ${generateId ?? "default"} ids`, async () => {
     const pending = await getMigrations(options);

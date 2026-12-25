@@ -6,6 +6,7 @@ import { signUp } from "./harness.js";
 import { integrationOptions, organizationOptions } from "./integration-options.js";
 import { integrationSuite } from "./integration-suite.js";
 import { organizationSuite } from "./organization-suite.js";
+import { CLEANUP_POSTGRES, tokenCleanupTest } from "./token-cleanup.js";
 
 // Not part of `bun test tests`: needs a server. Fails rather than skips without one, so
 // a green run always means PostgreSQL was tested. Works in its own schemas.
@@ -24,6 +25,12 @@ for (const generateId of [undefined, "uuid", "serial"] as const) {
   await (await getMigrations(options)).runMigrations();
   integrationSuite(`PostgreSQL, ${generateId ?? "default"} ids`, pool, generateId);
   organizationSuite(`PostgreSQL, ${generateId ?? "default"} ids`, pool, generateId);
+  tokenCleanupTest(
+    `PostgreSQL, ${generateId ?? "default"} ids`,
+    pool,
+    () => pool.query(CLEANUP_POSTGRES),
+    generateId,
+  );
 
   test(`pages through microseconds that other tools wrote, with ${generateId ?? "default"} ids`, async () => {
     const auth = betterAuth(integrationOptions(pool, {}, generateId));
