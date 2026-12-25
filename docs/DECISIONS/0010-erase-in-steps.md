@@ -1,14 +1,17 @@
 # 10. Erasing and purging happen in recorded steps
 
-**Erasing a contact: approved in principle on 2026-12-23. Purging an organization: redesigned after that approval, and not approved yet.** Nothing
-is implemented. Decided as well: migration before deployment, the answers for unverified purges and repeats, 30 days for records, and that a purge
+**Approved in principle: erasing a contact on 2026-12-23, and on 2026-12-25 the tenant value, registration and the rule for custom repositories
+(D10 to D12). That is a direction, not a permission to implement.** Nothing is implemented. Three parts were added after that and are **not approved:** the
+[address of inbound mail](#mail-that-was-under-way), [realtime channels](#realtime-channels) and the [refusal of mixed spellings](#spellings-of-an-id). They do not fit into
+the size limit, see the [plan](../0.0.4-IMPLEMENTATION-PLAN.md#what-does-not-fit). Decided as well: migration before deployment, the answers for unverified purges and repeats, 30 days for records, and that a purge
 refuses an organization that exists, see the [plan](../0.0.4-IMPLEMENTATION-PLAN.md#decision-log).
 
 All results come from a throwaway prototype, see the audit's rounds
 [two](../audits/0.0.4-audit.md#second-round-evidence-for-the-revised-design),
 [three](../audits/0.0.4-audit.md#third-round-recovery-retention-sweep-and-size),
-[four](../audits/0.0.4-audit.md#fourth-round-reused-ids-and-killed-migrations) and
-[five](../audits/0.0.4-audit.md#fifth-round-generations-of-an-organization). The fifth replaced the comparison of creation dates by a
+[four](../audits/0.0.4-audit.md#fourth-round-reused-ids-and-killed-migrations),
+[five](../audits/0.0.4-audit.md#fifth-round-generations-of-an-organization) and
+[six](../audits/0.0.4-audit.md#sixth-round-mail-channels-and-mixed-spellings). The fifth replaced the comparison of creation dates by a
 [tenant value](#which-organization-is-it) of its own.
 
 ## Problem
@@ -132,8 +135,9 @@ can then have the same id **and the same creation date**. No comparison of dates
   organization({ schema: { organization: { additionalFields: helpdeskOrganizationFields } } })
   ```
 
-  The field has a random default and is `input: false` and `returned: false`: clients can neither set nor see it. The plugin refuses to start in
-  organization mode without exactly this object.
+  The field has a random default and is `input: false` and `returned: false`: clients cannot set it, and Better Auth does not show it. The plugin refuses to start in
+  organization mode without exactly this object. **The value is an address, not a secret.** Agents see it in the name of their realtime channel, and it can be in a mail address.
+  Knowing it permits nothing.
 - **The key of all our rows** is `organization#<tenant value>:<organization id>`. Whatever belongs to an earlier organization has another key. It cannot
   be found by a request for the later one, and a late write for the earlier one cannot land in the later one.
 - **No clock takes part.** Skew of any size and in both directions changes nothing.
@@ -143,7 +147,8 @@ can then have the same id **and the same creation date**. No comparison of dates
 | Id used again, with or without a purge before                      | The new one starts empty, at ticket number 1, at once                                                       |
 | Same id **and** same creation date                                 | The same                                                                                                    |
 | A request that began for the old one ends after the new one exists | Its write goes to the old key or is refused. Never into the new one                                         |
-| A request that names only the id begins after the new one exists   | It means the new one, whoever it was sent for. See [Limits](#limits) (D13)                                  |
+| Inbound mail for the old one arrives after the new one exists      | `ORGANIZATION_MISMATCH`, nothing is stored. See [below](#mail-that-was-under-way)                           |
+| An event of the old one is published after the new one exists      | It goes to the old one's [channel](#realtime-channels), which nobody of the new one can hear                |
 | A purge meant for the old one arrives late, or again               | `ORGANIZATION_EXISTS`, nothing is deleted                                                                   |
 | The organization has **no** tenant value                           | **Refused** (`SUBMISSION_NOT_ALLOWED`, `HELPDESK_FORBIDDEN`) until it is [registered](#registration)        |
 | The very same row is restored, with its tenant value               | It is the same organization. If it was purged, it is refused until it is [registered](#registration) as new |
@@ -161,7 +166,7 @@ whether such an organization is the one that stored data under this id before. *
 - **The old data can be adopted once.** A second organization with this id cannot adopt it again, also not after a purge. The organization is marked first and
   its [gate](#purging-an-organization) opened second. If the process dies in between, the next request or the same call again completes it, without a transaction and
   with any repository. If a purge closes the gate in between, the mark is taken back, and the organization can still be registered as new.
-- **`adopt: true` is not verified.** If the first organization is deleted in the very moment of its adoption, or before the call arrives, and the host then adopts for the
+- **`adopt: true` is an assertion by the host, not a check of ownership.** The plugin does not verify it, and cannot reconstruct who owned what before the upgrade. If the first organization is deleted in the very moment of its adoption, or before the call arrives, and the host then adopts for the
   next one, the next one gets the old data. The plugin has nothing that could show it.
 - **Register directly after the upgrade, not later from a job.** It is the host's word for the organization that has the id **now**. If the id changed hands in
   between, the call gives the old data to the wrong one.
@@ -169,8 +174,21 @@ whether such an organization is the one that stored data under this id before. *
 - **An organization that was purged and then restored** gets a new tenant value with `adopt: false`. Its old gate stays closed, and nothing comes back.
 - **One that has a tenant value of its own can never adopt.** The value proves that the old data is not its own.
 - **`ORGANIZATION_REQUIRED` means that the organization changed during the call,** or that the read came from a replica that lags. Ask again.
-- **What the plugin cannot repair:** if an id was used again **before** the upgrade, 0.0.3 has already mixed the data of both. Nothing in the
-  database says which row belongs to which. `adopt: true` then takes all of it.
+- **What the plugin cannot repair:** if an id was used again **before** the upgrade, 0.0.3 may already have mixed the data of both. Nothing in the
+  database says which row belongs to which, and nothing can separate it automatically. `adopt: true` then takes **all** of it, also what customers wrote to the other organization.
+
+**Which one is right,** per organization. The host has to know it from its own records, for example a log of deleted organizations or its billing:
+
+| What the host knows                                                                                      | Call                                                                                                                              |
+| -------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| The id has belonged to this organization only, since the helpdesk was first used                         | `adopt: true`                                                                                                                     |
+| Another organization had this id before, and its helpdesk was purged under 0.0.3 before this one existed | `adopt: true`, unless 0.0.3 reported an error or requests were still running during that purge (HD-01)                            |
+| Another organization had this id before, and was not purged, or that is not certain                      | **`adopt: false`. Adopting is unsafe:** it shows its tickets, contacts and messages to this one                                   |
+| This organization was created after the upgrade, by SQL or an import                                     | **`adopt: false`**                                                                                                                |
+| The host cannot tell                                                                                     | **`adopt: false`.** The old rows stay stored and out of reach. Somebody can look at them with SQL. Adopting later is not possible |
+
+Better Auth creates random ids unless the host sets them. Who has never set, imported or restored an organization's id, and does not use serial ids that a database
+can give out again, is in the first row.
 
 ### Spellings of an id
 
@@ -179,17 +197,19 @@ database returned, never the one that was sent, and compare the tenant value, no
 touches only what is stored under exactly the id it was given.** Another spelling answers `success: false`. Otherwise, on a host whose `organization.id` is case-sensitive and
 whose other columns are not, purging `ACME` would have deleted the living `acme`.
 
-**Two ids that differ only in case, and data from 0.0.3,** on a database that takes them for the same: 0.0.3 already treated the two as one, and their old data is mixed. The plugin
-refuses with `ORGANIZATION_EXISTS` whatever would open or delete something that is stored under the other spelling. So a purge deletes nothing of an organization that exists, also if it is not registered yet, but:
+**One setup is not supported, and is refused as a whole (D14):** `organization.id` tells `acme` from `ACME`, a `scopeKey` column of ours does not, and there is data of 0.0.3. The old
+keys contain only the id, so the two organizations share their rows: each sees the other's, and erasing a contact of one can make a contact of the other anonymous.
 
-- The one whose spelling the common counter does not have cannot adopt. It can register as new.
-- A purge stays refused while rows of both spellings are there. It has closed the common counter by then. Its record stays open without naming a reason, and each sweep tries it again.
-- Whoever adopts also sees the old rows of the other, as with 0.0.3. **Erasing such a contact makes it anonymous before it is refused, for good.** Do not adopt with mixed data.
-- The same answers come if the host changes the spelling of an id with SQL.
-
-**This setup is not supported, proposed as D14.** To repair it with SQL, stop the sweep, correct the counter's `scopeKey` to `organization:<id>`, and adopt. If a purge was tried before, also
-set the counter's `state` to `NULL` and delete the unfinished `helpdeskDeletion` record of the other spelling. Adopting takes over all old rows that are left, also those of the other one. Registering as
-new needs no repair, and leaves the old rows stored and out of reach.
+- **When:** before the first operation of each process, and before anything else in it. Not in Better Auth's `init`, because the tables may not exist when it generates or migrates the
+  schema.
+- **How:** by behavior, not by the names of collations, so it works on every database. For each of our tables that has a row with an old key, it looks for that key in capitals. If the row
+  is found, the column ignores case. Then it does the same with the id of an organization that exists. If that one is **not** found, the two disagree.
+- **What is refused:** everything in organization mode. Registering, adopting, purging, erasing, making anonymous, merging, changing, reading, mail, numbering and the sweep. The error names
+  the column and what to do. Nothing is written before, and an error is not remembered, so a repaired database works without a restart.
+- **Repair:** give `scopeKey` in all helpdesk tables the collation of `organization.id`. The rows of both have kept their exact spelling, so this alone separates them.
+- **Not refused:** both columns compare the same way, only Better Auth's ignores case, or no data of 0.0.3 exists. New keys contain the tenant value and cannot meet.
+- **Not detected:** ids that mix numbers and words, if the last 100 in order are all numbers. Columns that differ only in how they treat accents or trailing spaces. A custom repository: the
+  contract demands exact keys. The checks of each key before a purge, described above, still apply to the first two.
 
 ## Purging an organization
 
@@ -231,12 +251,50 @@ this very organization exists. All other writes need an existing contact or tick
 - **Agents:** the membership is read by the organization id alone. So the organization is read once more afterwards, and must still be the same.
   That is one more read for each request of an agent.
 - **Tokens** carry the tenant value in the row they are found by, and it is compared with the living organization on each use.
-- **Realtime:** channels are named after the id, so an event of an earlier organization is not published. It is checked before the hook and again right before publishing,
-  two more reads for each event. An organization that is replaced within that last moment can still be missed. A host that puts `scope.tenant` into the channel's name closes that too.
-  While an organization is not registered, its events wait and are tried again.
+- **Realtime** and **mail:** see the next two sections.
 - **Outbox handlers and hooks** still get events of an earlier one, with its `scope.tenant`. A host that keys anything by the organization id alone must look at it.
 - **Better Auth's `member` rows** are not ours. If an organization is deleted with SQL and its members are left, they are members of the next one
   with this id, in Better Auth and here. Delete organizations through Better Auth.
+
+### Realtime channels
+
+Up to the prototype v16, channels were named after the id, by the host, and the plugin looked right before publishing whether the organization is still the same. **That cannot work:** it can be
+replaced after any check. So the name itself has to be different.
+
+- **The provider's method is `publishTo(channel, event)`.** The plugin names the channel: `<tenant value>:<organization id>`, for adopted ones `legacy:<organization id>`, without
+  organizations `instance:default`. A late event goes to the old name. Nobody of the next organization can hear it, however late it is.
+- **The event has no `scope` here.** There is nothing in it that a channel could be named after by the id alone.
+- **A provider with the old `publish(event)` is refused when the plugin starts.** Its code names channels after the id, and would go on doing so silently.
+- **Subscribers get the name from `getHelpdeskAgent`** (`GET /helpdesk/agent/me`), in the same answer that proves that they are agents of exactly this organization. A host that authorizes
+  subscriptions compares the wanted channel with it. A prefix or suffix is fine, for example one for each ticket.
+- **The two reads before publishing are gone.** They only made the moment shorter. Events of an organization that was deleted, or is not registered yet, are now published to its own channel, where at
+  most its former agents still listen. Events contain ids and no text.
+- **What a host can still do wrong:** publish from an `after…` hook, which gets the whole `scope`, and use only `scope.id`. The documentation says to use `scope.tenant` too.
+
+### Mail that was under way
+
+A mail names an organization when it is sent, and arrives later: delayed, retried by the server, or replayed. **So its address must contain the tenant value, from the moment the address is given out.**
+
+- **`getHelpdeskAddress({ organizationId })`,** on the server, returns `{ organizationId, tenant }`. The host keeps both with whatever receives mail: in the address (`support+<tenant>@…`), in the
+  webhook's URL, or in its own table of mailboxes. A reply address made in a hook takes both from `event.scope`.
+- **`ingestHelpdeskTicket` and `ingestHelpdeskMessage` require `tenant` with organizations.** Missing, old or wrong: `ORGANIZATION_MISMATCH` (409), before anything is read or stored. It never
+  falls back to the organization that has the id now.
+- **The host must not look the value up when the mail arrives.** That would give every late mail to the present organization, which is what this prevents. The plugin cannot notice it.
+- **The answer to the same mail never changes back to success.** Quarantine it, do not retry. `SUBMISSION_NOT_ALLOWED` means that no such organization exists, or that it is not
+  [registered](#registration) yet: only the second can be repeated.
+- **Organizations of 0.0.3** have the value `legacy` once they are adopted. Mailboxes that were set up before must be given the address again, after the registration.
+
+| Case                                                                            | Result                                                     |
+| ------------------------------------------------------------------------------- | ---------------------------------------------------------- |
+| Late, or retried any number of times, after the id is in use again              | `ORGANIZATION_MISMATCH` each time                          |
+| The same mail was filed before the deletion, and is delivered or replayed again | `ORGANIZATION_MISMATCH`. It does not return the old ticket |
+| Twice while its organization lives                                              | The same ticket, as before                                 |
+| While no organization has the id                                                | `SUBMISSION_NOT_ALLOWED`                                   |
+| The organization is replaced while the mail is being filed                      | Stored under the old key or refused. Never in the new one  |
+| An answer in a conversation of the old one                                      | `ORGANIZATION_MISMATCH`                                    |
+
+**A form that a visitor opened for the old one** and sends to the new one (`createHelpdeskCustomerTicket`) names only the id, too. A host can refuse it today: it puts the value into the page and compares it in
+`canSubmit`, which gets the `scope` and the headers. Whether the endpoint should require it is **open (D17)**.
 
 ### If the process dies
 
@@ -493,8 +551,9 @@ The same answer for an id under which nothing is known means just that. Check th
 - **0.0.3 must not run any more when the first organization is registered or purged.** It files under the old key, where 0.0.4 does not show it. A purge with
   `previous` takes that for an earlier organization's and deletes it, and 0.0.3 can still write after a successful purge.
 - **Do not restore an organization while it is being purged.** If its row returns with its tenant value between the purge's check and its lock, its data is deleted.
-- **A request that names only an id means whoever has it now.** A mail for the earlier organization that arrives, or is delivered again, after the id was used again becomes a ticket of the next one.
-  No stored data is shown or deleted, but the message reaches the wrong agents. The plugin cannot see whom it was meant for. **Open decision (D13):** an optional `tenant` for inbound mail, refused if it is another.
+- **A visitor's form names only an id,** see [above](#mail-that-was-under-way) (D17).
+- **SQL that moves a ticket to another team without raising its `version`** is not noticed by a change that is under way at that moment. Open (D16), see
+  [HD-16](../audits/0.0.4-audit.md#hd-16).
 - **`adopt: false` that arrives late** can register the next organization as new, which can then not adopt any more. Nothing is lost, but its old data stays out of reach.
 - **Several registrations of one organization at once:** all but one can get `ORGANIZATION_REQUIRED`. Ask again.
 - **A refused purge** has deleted nothing of the one that exists. What earlier ones left may already be gone, if it was created during the purge.
@@ -516,6 +575,9 @@ The same answer for an id under which nothing is known means just that. Check th
 | Comparing creation dates (third and fourth version)      | Equal dates and clocks of different hosts cannot be told apart. A late purge deleted the new one |
 | An id of our own in a table of ours, by organization id  | It would be found by the id that is used again, so the first request decides, by guessing        |
 | Giving an organization its value at the first request    | The same guess. A late request for the old one would name the new one                            |
+| Looking once more before an event is published           | The organization can be replaced after the last look                                             |
+| Mail with an optional tenant value (first idea for D13)  | Hosts that leave it out would go on giving late mail to the wrong organization, silently         |
+| Documenting mixed spellings without refusing them        | The damage, a contact of somebody else made anonymous, cannot be undone                          |
 | Better Auth's hooks `afterCreateOrganization` and so on  | They run after the organization exists. A crash in between leaves one without a value            |
 | Removing the closed marker after some time               | A write can be later than any time we choose                                                     |
 | Removing the record at completion                        | A caller who repeats cannot tell "done" from "never existed"                                     |
