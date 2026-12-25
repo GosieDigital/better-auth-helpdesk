@@ -1,10 +1,9 @@
 # 10. Erasing and purging happen in recorded steps
 
-**Approved in principle: erasing a contact on 2026-12-23, and on 2026-12-25 the tenant value, registration and the rule for custom repositories
-(D10 to D12). That is a direction, not a permission to implement.** Nothing is implemented. Three parts were added after that and are **not approved:** the
-[address of inbound mail](#mail-that-was-under-way), [realtime channels](#realtime-channels) and the [refusal of mixed spellings](#spellings-of-an-id). They do not fit into
-the size limit, see the [plan](../0.0.4-IMPLEMENTATION-PLAN.md#what-does-not-fit). Decided as well: migration before deployment, the answers for unverified purges and repeats, 30 days for records, and that a purge
-refuses an organization that exists, see the [plan](../0.0.4-IMPLEMENTATION-PLAN.md#decision-log).
+**Approved in principle, all of it: erasing a contact on 2026-12-23; the tenant value, registration, custom repositories (D10 to D12), and then the
+[address of inbound mail and forms](#mail-and-forms-that-were-under-way) (D13, D17), [realtime channels](#realtime-channels) (D15), and the [refusal of mixed spellings](#spellings-of-an-id) (D14, D18) on 2026-12-25. That is a direction, not
+a permission to implement.** Nothing is implemented. Decided as well: migration before deployment, the answers for unverified purges and repeats, 30 days for records, and that a purge
+refuses an organization that exists, see the [plan](../0.0.4-IMPLEMENTATION-PLAN.md#decision-log). What it costs: [size](../0.0.4-IMPLEMENTATION-PLAN.md#size).
 
 All results come from a throwaway prototype, see the audit's rounds
 [two](../audits/0.0.4-audit.md#second-round-evidence-for-the-revised-design),
@@ -148,7 +147,7 @@ adopt the data of 0.0.3 all have the value `legacy`. It is unique only together 
 | Id used again, with or without a purge before                      | The new one starts empty, at ticket number 1, at once                                                       |
 | Same id **and** same creation date                                 | The same                                                                                                    |
 | A request that began for the old one ends after the new one exists | Its write goes to the old key or is refused. Never into the new one                                         |
-| Inbound mail for the old one arrives after the new one exists      | `ORGANIZATION_MISMATCH`, nothing is stored. See [below](#mail-that-was-under-way)                           |
+| Inbound mail for the old one arrives after the new one exists      | `ORGANIZATION_MISMATCH`, nothing is stored. See [below](#mail-and-forms-that-were-under-way)                |
 | An event of the old one is published after the new one exists      | It goes to the old one's [channel](#realtime-channels), which nobody of the new one can hear                |
 | A purge meant for the old one arrives late, or again               | `ORGANIZATION_EXISTS`, nothing is deleted                                                                   |
 | The organization has **no** tenant value                           | **Refused** (`SUBMISSION_NOT_ALLOWED`, `HELPDESK_FORBIDDEN`) until it is [registered](#registration)        |
@@ -201,21 +200,41 @@ whose other columns are not, purging `ACME` would have deleted the living `acme`
 **One setup is not supported, and is refused as a whole (D14):** `organization.id` tells `acme` from `ACME`, and a `scopeKey` column of ours does not. With data of 0.0.3, whose
 keys contain only the id, the two organizations then share their rows: each sees the other's, and erasing a contact of one can make a contact of the other anonymous.
 
-- **When:** before the first operation of each process, and before anything else in it, also in the hooks on Better Auth's users. Not in Better Auth's `init`, because the tables may not exist when it generates or migrates the
-  schema.
-- **How:** by behavior, not by the names of collations, so it works on every database. It takes the id of an organization that exists, changes one ASCII letter to the other case (`i` only if there is no other, because Turkish collations treat it differently), and looks for that. If the same
-  organization is found, the column ignores case, and nothing can go wrong. If not, it does the same with a stored `scopeKey` of each of our tables. If one of those is found, the two disagree.
-- **What is refused:** everything in organization mode. Registering, adopting, purging, erasing, making anonymous, merging, changing, reading, mail, numbering and the sweep fail with an error that names
+**This is refused for the columns alone (D18),** also if no two ids collide, all of them are random, and there is no data of 0.0.3. The plugin cannot see ids of deleted organizations, and the next one may
+bring a collision. Whoever has such columns must repair them **before** upgrading.
+
+| Column                                                                                                                                                                       | Compared with     | How                                                                                                                                                                             |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `organization.id`                                                                                                                                                            |                   | Better Auth's own                                                                                                                                                               |
+| `scopeKey` in `helpdeskContact`, `helpdeskTicket`, `helpdeskConversation`, `helpdeskMessage`, `helpdeskAccessToken`, `helpdeskOutbox`, `helpdeskCounter`, `helpdeskDeletion` | `organization.id` | **Checked,** each table that has a row                                                                                                                                          |
+| `numberKey`, `dedupeKey` (tickets and messages), `identityKey`, `deletionKey`                                                                                                |                   | **Not checked.** They must have the same collation as `scopeKey`: they contain the id, or are unique within one organization. Otherwise a new row can be refused as a duplicate |
+| `organizationId` in Better Auth's `member`, `team` and `invitation`                                                                                                          |                   | **Not checked.** Better Auth itself depends on it, and its foreign keys demand the same collation on MySQL                                                                      |
+
+- **How:** by behavior, not by the names of collations. It takes the id of an organization that exists, changes one ASCII letter to the other case (`i` only if there is no other, because Turkish collations treat it
+  differently), and looks for that. If the same organization is found, the column ignores case, and so nothing can go wrong. If not, it does the same with a stored `scopeKey` of each of our tables. If one of those is
+  found, the two disagree.
+- **When, 1: in front of every operation,** and of the hooks on Better Auth's users, until the answer is clear. Not in Better Auth's `init`, because the tables may not exist when it generates or migrates the schema.
+- **When, 2: with the id of each organization that a request is about,** as soon as it is known to exist, unless the answer is clear already. So the answer about it never depends on what other organizations are called.
+- **When, 3: once more before anything is destroyed or taken over,** in the same process: erasing, making anonymous, merging, purging, registering, adopting. A table may have been empty the first time. Only if both columns ignore
+  case, nothing can have changed.
+- **What is refused:** everything in organization mode. Registering, adopting, purging, erasing, making anonymous, merging, changing, reading, mail, forms, numbering and the sweep fail with an error that names
   the column. The hooks on users write nothing and log it. An address that was changed meanwhile still opens nothing, because tokens are checked on each use. A user that is deleted meanwhile leaves
   their id in the contact, unless a foreign key removes it.
-- **Wider than what was approved, so it needs a decision (D18):** the refusal looks at the columns only, not at whether two ids really collide. **An installation with such columns is refused even if all its ids are random and it has no
-  data of 0.0.3.** A new one can file its first ticket, and is refused from the second request on. Whoever has such columns must repair them **before** upgrading. The alternative is to refuse only if colliding ids exist. But
-  the plugin cannot see ids of deleted organizations, and the next organization may bring one.
-- **If the database does not tell yet,** because no ticket or no organization with a letter in its id exists, the operation runs, and the next one looks again. Only a clear answer is remembered. With
-  numeric ids that are not `"serial"`, and columns that ignore case, it never becomes clear: each request then reads three times more, one of them up to 100 organizations.
+
+**If the database cannot tell:**
+
+| Situation                                                           | What happens                                                                                                                                                                                                                     |
+| ------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| None of our tables has a row                                        | The operation runs, there is nothing that it could harm. The first row that it writes shows the difference, so **even this first write is refused** in the middle, after its own empty counter                                   |
+| Our columns ignore case, and no organization has a letter in its id | Organizations with numbers as ids work, because their keys have no case. **A purge of an id with a letter is refused:** "organization.id may not". It can be repeated as soon as any organization with a letter in its id exists |
+| The sweep, in that same situation                                   | It continues deletions that were recorded. Each was checked before it was recorded                                                                                                                                               |
+
+The second row also concerns a healthy MySQL host: **if its last organization is deleted and the process then restarts, the purge waits for the next organization.** Refusing it is the price for never destroying on a guess. Better Auth's random ids have letters.
+With numbers as ids that are not `"serial"`, each request reads three times more, one of them up to 100 organizations.
+
 - **Not refused:** both columns compare the same way, or only Better Auth's ignores case. With `generateId: "serial"` nothing is checked, because the ids are numbers.
-- **Not detected:** ids that mix numbers and words, if the last 100 in order have no letter. A table of ours that is still empty, or got another collation than `helpdeskCounter`, after the check has passed. Columns that differ only in how
-  they treat accents or trailing spaces. A custom repository: the contract demands exact keys. The checks of each key before a purge, described above, still apply to the others.
+- **Not detected:** the columns above that are marked so. A table that was empty at the check, for reading and writing, until something is destroyed or the process starts again. Columns that differ only in how they treat accents or trailing spaces.
+  **A custom repository:** the contract demands exact keys, and the plugin cannot look into its tables. The checks of each key before a purge, described above, still apply to all of these.
 
 **Repair.** There is no automatic one, and the plugin changes no collation.
 
@@ -286,7 +305,9 @@ replaced after any check. So the name itself has to be different.
 - **The provider's method is `publishTo(channel, event)`.** The plugin names the channel: `<tenant value>:<organization id>`, for adopted ones `legacy:<organization id>`, without
   organizations `instance:default`. A late event goes to the old name. Nobody of the next organization can hear it, however late it is.
 - **The event has no `scope` here.** There is nothing in it that a channel could be named after by the id alone.
-- **A provider with the old `publish(event)` is refused when the plugin starts.** Its code names channels after the id, and would go on doing so silently.
+- **With organizations, a provider with only the old `publish(event)` is refused when the plugin starts.** Its code names channels after the id, and would go on doing so silently.
+- **Without organizations, `publish(event)` of 0.0.3 goes on working, unchanged and with the whole event.** There is one tenant and one channel name for ever, so no id can be used again. A provider with both is given `publishTo`. Two cases
+  remain, both tested: turning organizations on later is refused at the start until the provider has `publishTo`. And if they are turned off, events that are left from before are not given to `publish`, because it would name a channel after an id. The after hooks still get them.
 - **Subscribers get the name from `getHelpdeskAgent`** (`GET /helpdesk/agent/me`), in the same answer that proves that they are agents of exactly this organization. A host that authorizes
   subscriptions compares the **whole** name with it. "Starts with" is not enough: `legacy:acme` is also the start of `legacy:acme2`. Who needs more channels, for example one for each ticket, puts the addition in front,
   such as `ticket-<ticket id>-<channel>`, and compares all of it.
@@ -294,7 +315,7 @@ replaced after any check. So the name itself has to be different.
   most its former agents still listen. Before, those of an unregistered one waited for its registration. Now their push is lost, the after hook still gets them. Events contain ids and no text.
 - **What a host can still do wrong:** publish from an `after…` hook, which gets the whole `scope`, and use only `scope.id`. The documentation says to use `scope.tenant` too.
 
-### Mail that was under way
+### Mail and forms that were under way
 
 A mail names an organization when it is sent, and arrives later: delayed, retried by the server, or replayed. **So its address must contain the tenant value, from the moment the address is given out.**
 
@@ -316,8 +337,15 @@ A mail names an organization when it is sent, and arrives later: delayed, retrie
 | The organization is replaced while the mail is being filed                      | Stored under the old key or refused. Never in the new one  |
 | An answer in a conversation of the old one                                      | `ORGANIZATION_MISMATCH`                                    |
 
-**A form that a visitor opened for the old one** and sends to the new one (`createHelpdeskCustomerTicket`) names only the id, too. A host can refuse it today: it puts the value into the page and compares it in
-`canSubmit`, which gets the `scope` and the headers. Whether the endpoint should require it is **open (D17)**.
+**A form that somebody opened for the old one (D17)** follows the same rule. `createHelpdeskCustomerTicket` requires `tenant` with organizations, for visitors and for those who are signed in.
+
+- The host puts the answer of `getHelpdeskAddress` into the page **when it renders the form,** and the form sends both values back. It must not look the value up when the form arrives.
+- Missing, old or wrong: `ORGANIZATION_MISMATCH`, before `canSubmit` is asked and before anything is read or stored. It does not depend on the host's own check.
+- **So everybody who may open the form can see the tenant value.** It is an address and no secret, and it proves nothing. It is also part of the channel's name: **a channel is protected by the host's check of who may
+  listen, never by its name.**
+- An open page of an organization that is adopted after the upgrade has no value, and is refused once. The visitor must load it again.
+
+Reading and answering need no value: a token belongs to one tenant value, and a signed-in customer finds only what is stored for the present one.
 
 ### If the process dies
 
@@ -577,8 +605,9 @@ The same answer for an id under which nothing is known means just that. Check th
 - **0.0.3 must not run any more when the first organization is registered or purged.** It files under the old key, where 0.0.4 does not show it. A purge with
   `previous` takes that for an earlier organization's and deletes it, and 0.0.3 can still write after a successful purge.
 - **Do not restore an organization while it is being purged.** If its row returns with its tenant value between the purge's check and its lock, its data is deleted.
-- **A visitor's form names only an id,** see [above](#mail-that-was-under-way) (D17).
-- **SQL that changes a ticket must raise its `version`,** or `expectedVersion` does not notice it. Who may see the ticket is checked independently of that (D16, proposed), see
+- **An operation that is under way when somebody loses access can still end (D16).** A change of a ticket checks again, when it writes, that the ticket has the same agent and team. It does not check the author again: whoever saw it through a team or as an admin,
+  and whose account or membership is deleted at that moment, can finish this one request. Deleting an account does not end every request at once.
+- **SQL that changes a ticket must raise its `version`,** or `expectedVersion` does not notice it. Who may see the ticket is checked independently of that (D16), except for agents who may see all tickets: for them, only the version tells of a change. See
   [HD-16](../audits/0.0.4-audit.md#hd-16).
 - **`adopt: false` that arrives late** can register the next organization as new, which can then not adopt any more. Nothing is lost, but its old data stays out of reach.
 - **Several registrations of one organization at once:** all but one can get `ORGANIZATION_REQUIRED`. Ask again.
