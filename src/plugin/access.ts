@@ -127,37 +127,42 @@ export async function submitterAccess(
 
 /** The user's contact, brought up to date with their account each time they file a ticket. */
 async function userContact(
-  { repository, service }: HelpdeskRuntime,
+  { repository, service, findUser }: HelpdeskRuntime,
   scope: HelpdeskScope,
   user: HelpdeskUser,
 ): Promise<Contact> {
-  const current = {
-    email: normalizeEmail(user.email),
-    emailVerified: user.emailVerified,
-    // Better Auth allows line breaks here; a contact's name must be safe in a mail header.
-    name: user.name?.replace(/\p{Cc}+/gu, " ").trim() || null,
-  };
-  const identityKey = userIdentityKey(user.id);
-  const { contact } = await repository.contacts.findOrCreate(scope, {
-    ...current,
-    identityKey,
-    userId: user.id,
-    createdAt: new Date(),
-  });
-  if (
-    contact.email === current.email &&
-    contact.emailVerified === current.emailVerified &&
-    contact.name === current.name
-  ) {
-    return contact;
+  for (let tries = 1; ; tries++) {
+    const { contact } = await repository.contacts.findOrCreate(scope, {
+      ...profileOf(user),
+      identityKey: userIdentityKey(user.id),
+      userId: user.id,
+      createdAt: new Date(),
+    });
+    // Again, because `canSubmit` may have been slow. And after the contact: if the account changes
+    // from here on, the contact does too, and its version refuses what we have read.
+    const account = await findUser(user.id);
+    if (!account) throw new HelpdeskError("HELPDESK_UNAUTHORIZED");
+    const current = profileOf(account);
+    if (
+      contact.email === current.email &&
+      contact.emailVerified === current.emailVerified &&
+      contact.name === current.name
+    ) {
+      return contact;
+    }
+    const updated = await service.followAccount(scope, contact, current);
+    if (updated) return updated;
+    // It keeps changing. The ticket is theirs in any case, and tokens are checked when used.
+    if (tries === 5) return contact;
   }
-  return (
-    (await service.followAccount(scope, contact, current)) ??
-    // Another request was faster. It read the same account.
-    (await repository.contacts.findByIdentityKey(scope, identityKey)) ??
-    contact
-  );
 }
+
+const profileOf = (user: HelpdeskUser) => ({
+  email: normalizeEmail(user.email),
+  emailVerified: user.emailVerified,
+  // Better Auth allows line breaks here; a contact's name must be safe in a mail header.
+  name: user.name?.replace(/\p{Cc}+/gu, " ").trim() || null,
+});
 
 /** The scope a caller names without proving membership. Grants nothing by itself. */
 export async function publicScope(

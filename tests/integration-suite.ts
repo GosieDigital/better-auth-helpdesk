@@ -859,6 +859,8 @@ export function integrationSuite(
           context,
           user,
           ticketId,
+          conversationId: conversation.id,
+          token,
           issue,
           open,
           read,
@@ -890,6 +892,62 @@ export function integrationSuite(
           expect(own.items).toHaveLength(1);
         });
       }
+
+      test("stays valid for the new address when a ticket is filed with the old one meanwhile", async () => {
+        let meanwhile: (() => Promise<unknown>) | undefined;
+        const { auth, context, user, issue, read, contact } = await holder({
+          customers: {
+            canSubmit: async () => {
+              const change = meanwhile;
+              meanwhile = undefined;
+              await change?.();
+              return true;
+            },
+          },
+        });
+        const email = address();
+        let next = "";
+        meanwhile = async () => {
+          await context.internalAdapter.updateUser(user.id, { email });
+          next = await issue();
+        };
+        await auth.api.createHelpdeskCustomerTicket({
+          body: { subject: "Second", body: "B" },
+          headers: user.headers,
+        });
+        expect([(await contact()).email, await read(next), await read()]).toEqual([
+          email,
+          200,
+          401,
+        ]);
+      });
+
+      test("does not get the first answer to a repeated message once it has ended", async () => {
+        let meanwhile: (() => Promise<unknown>) | undefined;
+        const { auth, context, user, token, conversationId } = await holder({
+          hooks: {
+            beforeMessageSend: async () => {
+              const change = meanwhile;
+              meanwhile = undefined;
+              await change?.();
+            },
+          },
+        });
+        const send = async () =>
+          (
+            await http(auth, "POST", "/helpdesk/customer/message/send", {
+              headers: new Headers({ "x-helpdesk-token": token }),
+              body: { conversationId, body: "Once", idempotencyKey: "repeated-key" },
+            })
+          ).status;
+        const answers: number[] = [];
+        meanwhile = async () => {
+          answers.push(await send(), await send());
+          await context.internalAdapter.updateUser(user.id, { email: address() });
+        };
+        answers.push(await send());
+        expect(answers).toEqual([200, 200, 401]);
+      });
 
       test("ends at once if the row is changed without a hook, and is removed later", async () => {
         const first = await holder();

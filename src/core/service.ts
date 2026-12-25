@@ -152,6 +152,14 @@ export function createHelpdeskService(deps: ServiceDeps) {
     return { scope, actor: { type: "customer", contactId, ticketId }, tokenHash };
   }
 
+  /** A hook may have been slow, and the token may have ended since it opened the ticket. */
+  async function requireLiveToken(access: HelpdeskAccess, ticketId: string): Promise<void> {
+    if (!access.tokenHash || (await accessFromHash(access.tokenHash))) return;
+    // By a merge or deletion: the same answer as for any ticket that is not theirs.
+    await visibleTicket(access, ticketId, "CONVERSATION_NOT_FOUND");
+    throw new HelpdeskError("HELPDESK_UNAUTHORIZED");
+  }
+
   /**
    * Gives a contact what its account has now. Null if somebody else changed the contact since it
    * was read. A new address ends the tokens: they were sent to the old one.
@@ -592,10 +600,9 @@ export function createHelpdeskService(deps: ServiceDeps) {
           const message = await repository.messages.findByDedupeKey(scope, dedupeKey);
           if (!message) return null;
           // Read again: this also runs after a failure, and the ticket may have moved since.
-          return {
-            message,
-            ticket: await visibleTicket(access, ticket.id, "CONVERSATION_NOT_FOUND"),
-          };
+          const current = await visibleTicket(access, ticket.id, "CONVERSATION_NOT_FOUND");
+          await requireLiveToken(access, ticket.id);
+          return { message, ticket: current };
         },
         async () => {
           // Internal notes may still be added to a closed ticket.
@@ -612,12 +619,7 @@ export function createHelpdeskService(deps: ServiceDeps) {
           return retryOnConflict(access, ticket, "CONVERSATION_NOT_FOUND", async (current) => {
             const { status } = current;
             if (isPublic && status === "closed") throw new HelpdeskError("TICKET_CLOSED");
-            // The hook may have been slow, and the token may have ended since.
-            if (access.tokenHash && !(await accessFromHash(access.tokenHash))) {
-              // By a merge or deletion: the same answer as for any ticket that is not theirs.
-              await visibleTicket(access, ticket.id, "CONVERSATION_NOT_FOUND");
-              throw new HelpdeskError("HELPDESK_UNAUTHORIZED");
-            }
+            await requireLiveToken(access, ticket.id);
             const now = new Date();
             const reopens = actor.type === "customer" && status !== "open";
             return commit(access, now, async (tx, emit) => {

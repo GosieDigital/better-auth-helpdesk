@@ -369,3 +369,85 @@ test("a token that ends while a message is tried again writes nothing", async ()
   });
   expect(items.map(({ body }) => body)).toEqual(["B"]);
 });
+
+test("an outdated look at a contact does not delete the token somebody else has issued since", async () => {
+  let meanwhile: (() => Promise<unknown>) | undefined;
+  const { auth } = await tampered((repository) => ({
+    ...repository,
+    contacts: {
+      ...repository.contacts,
+      listByUser: async (userId) => {
+        const found = (await repository.contacts.listByUser?.(userId)) ?? [];
+        await meanwhile?.();
+        return found;
+      },
+    },
+  }));
+  const user = await signUp(auth);
+  const { ticket } = await auth.api.createHelpdeskCustomerTicket({
+    body: { subject: "S", body: "B" },
+    headers: user.headers,
+  });
+  const query = { ticketId: ticket.id };
+  let accessToken = "";
+  meanwhile = async () => {
+    ({ accessToken } = await auth.api.issueHelpdeskAccessToken({ body: query }));
+  };
+  const { internalAdapter } = await auth.$context;
+  await internalAdapter.updateUser(user.id, { email: "moved@example.com" });
+  const headers = new Headers({ "x-helpdesk-token": accessToken });
+  expect((await auth.api.getHelpdeskCustomerTicket({ query, headers })).id).toBe(ticket.id);
+});
+
+test("nobody can file a ticket for an account that is deleted while `canSubmit` runs", async () => {
+  let meanwhile: (() => Promise<unknown>) | undefined;
+  const auth = await createAuth({
+    customers: {
+      canSubmit: async () => {
+        await meanwhile?.();
+        return true;
+      },
+    },
+  });
+  const user = await signUp(auth);
+  const file = () =>
+    auth.api.createHelpdeskCustomerTicket({
+      body: { subject: "S", body: "B" },
+      headers: user.headers,
+    });
+  await file();
+  const { internalAdapter } = await auth.$context;
+  meanwhile = () => internalAdapter.deleteUser(user.id);
+  expect(await codeOf(file)).toBe("HELPDESK_UNAUTHORIZED");
+});
+
+test("updating a user that does not exist is no error because of the helpdesk", async () => {
+  // Better Auth 1.7.21 runs the hook all the same, with null.
+  const { internalAdapter } = await (await createAuth()).$context;
+  expect(await internalAdapter.updateUser("missing", { name: "X" })).toBeNull();
+});
+
+test("an agent with `ticket:read` still changes their ticket if their account is deleted meanwhile", async () => {
+  // docs/SECURITY.md, "Requests that are under way". They may see every ticket, whoever has it.
+  let meanwhile: (() => Promise<unknown>) | undefined;
+  const { auth } = await tampered((repository) => repository, {
+    hooks: { beforeTicketUpdate: async () => void (await meanwhile?.()) },
+  });
+  const [agent, customer] = [await signUp(auth), await signUp(auth)];
+  const { ticket } = await auth.api.createHelpdeskCustomerTicket({
+    body: { subject: "S", body: "B" },
+    headers: customer.headers,
+  });
+  const ticketId = ticket.id;
+  await auth.api.assignHelpdeskTicket({
+    body: { ticketId, assigneeId: agent.id },
+    headers: agent.headers,
+  });
+  const { internalAdapter } = await auth.$context;
+  meanwhile = () => internalAdapter.deleteUser(agent.id);
+  const late = auth.api.updateHelpdeskTicket({
+    body: { ticketId, subject: "Late" },
+    headers: agent.headers,
+  });
+  expect(await late).toMatchObject({ subject: "Late", assigneeId: null });
+});

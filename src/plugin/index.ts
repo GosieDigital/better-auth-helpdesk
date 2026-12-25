@@ -70,9 +70,11 @@ export function helpdesk(options: HelpdeskOptions = {}) {
             user: {
               update: {
                 // Only cleans up: a token is compared with the account whenever it is used.
-                after: async ({ id }) => {
+                after: async (user: { id: string } | null) => {
+                  // Better Auth 1.7.21 also calls this when there was no such user.
+                  if (!user) return;
                   try {
-                    await service.accountChanged(id);
+                    await service.accountChanged(user.id);
                   } catch (error) {
                     // The account is changed already. There is nothing to abort.
                     context.logger.error(

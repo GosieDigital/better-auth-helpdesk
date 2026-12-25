@@ -4,12 +4,12 @@
 
 `bun run size`, which also fails the build when the gzip budget is exceeded.
 
-|                     | ESM      | Minified | Gzip     | Budget   |
-| ------------------- | -------- | -------- | -------- | -------- |
-| `index.js` (server) | 99.9 KiB | 56.4 KiB | 16.4 KiB | 20.0 KiB |
-| `client.js`         | 1.1 KiB  | 0.8 KiB  | 0.3 KiB  | 0.7 KiB  |
+|                     | ESM       | Minified | Gzip     | Budget   |
+| ------------------- | --------- | -------- | -------- | -------- |
+| `index.js` (server) | 100.3 KiB | 56.6 KiB | 16.5 KiB | 20.0 KiB |
+| `client.js`         | 1.1 KiB   | 0.8 KiB  | 0.3 KiB  | 0.7 KiB  |
 
-Type declarations: 167.5 KiB. No CommonJS output ([why](DECISIONS/0006-dependencies-and-esm.md)).
+Type declarations: 167.2 KiB. No CommonJS output ([why](DECISIONS/0006-dependencies-and-esm.md)).
 
 |                                                       | Count                                                  |
 | ----------------------------------------------------- | ------------------------------------------------------ |
@@ -53,6 +53,7 @@ What the numbers say:
   That costs about as much as the line "find ticket: bare adapter". The table is from before this read was added.
 - A request with an access token reads the contact and its account, or without an account the contact's identity, each by an
   index. Sending a message does so twice.
+- A signed-in user who files a ticket has their row read once more after `canSubmit`.
 - Changing a user in Better Auth looks up their contacts by an index.
 - Restricting an agent to assigned tickets costs nothing measurable. `ticket:read-team` adds two queries to each request,
   one for the memberships and one for the teams.

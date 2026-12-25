@@ -44,12 +44,12 @@ An agent's account, membership and teams are read when a request begins, and not
 Better Auth's rows. So a request that has passed this check can still go through after the agent has lost the right to it. The
 next request is refused. What the last one can leave behind:
 
-| Meanwhile                                        | The change of a ticket                                                           | An assignment                                                                        |
-| ------------------------------------------------ | -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
-| Ticket goes to others                            | Refused. By an agent with `ticket:read` only if `version` was raised             | The same                                                                             |
-| Agent's account deleted                          | Refused if the ticket was assigned to them, see below. Otherwise it goes through | To them: refused, and they stay on nothing. To others: like the change               |
-| Agent leaves the team                            | Goes through, unless the ticket goes to others as well                           | Goes through. If they gave it to themselves, **they keep it**, see below             |
-| Agent leaves the organization, or loses the role | Goes through                                                                     | Goes through. A ticket they gave to themselves stays theirs, but they cannot read it |
+| Meanwhile                                        | The change of a ticket                                                                                          | An assignment                                                                        |
+| ------------------------------------------------ | --------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| Ticket goes to others                            | Refused. By an agent with `ticket:read` only if `version` was raised                                            | The same                                                                             |
+| Agent's account deleted                          | Refused if the ticket was assigned to them and they have no `ticket:read`, see below. Otherwise it goes through | To them: refused, and they stay on nothing. To others: like the change               |
+| Agent leaves the team                            | Goes through, unless the ticket goes to others as well                                                          | Goes through. If they gave it to themselves, **they keep it**, see below             |
+| Agent leaves the organization, or loses the role | Goes through                                                                                                    | Goes through. A ticket they gave to themselves stays theirs, but they cannot read it |
 
 **An assignment outlasts the team.** Whoever has a ticket keeps it when they leave the team it belongs to, whether they got
 it long ago or with their last request. The same goes for losing the organization or the role: nothing is unassigned. If
@@ -73,7 +73,8 @@ What an agent writes while their account is deleted may keep their id as its aut
   the account was deleted: nobody can tell any more whether it had left the address. If the row cannot be read, the
   request fails. This needs no plugin besides the helpdesk.
   - It is read again before a message is written, after your `beforeMessageSend` hook, together with the token itself. A
-    request that has passed that second look still goes through: we cannot lock Better Auth's row.
+    request that has passed that second look still goes through: we cannot lock Better Auth's row. The same goes for
+    reading: a request that looked the token up before the change may still be answered. The next one is refused.
   - When Better Auth changes the address, the contacts of the account in every organization get the new one, and their
     tokens are deleted. If you change it by SQL or in an application without this plugin, or if this step does not succeed,
     it happens with the user's next ticket or the next token you issue. Until then the old tokens are refused but
@@ -81,7 +82,9 @@ What an agent writes while their account is deleted may keep their id as its aut
   - **Issue a token first, then read the contact, and send the token to the address you find there.** Issuing takes over the
     account's current address. If you read the contact before that, you may send a working token to the old one.
   - No token can be issued for the contact of a deleted account (`CONTACT_NOT_FOUND`). If an agent has made sure that the
-    address is still right, they can create a contact for it, merge the old one into that, and issue a token then.
+    address is still right, they can create a contact for it, merge the old one into that, and issue a token then. If the
+    account was deleted by SQL and the database has no foreign keys, the contact still names it, and the merge answers
+    `CONTACT_MANAGED_BY_ACCOUNT` until you set its `userId` to `NULL`.
   - A visitor has no account, so nobody can know that they gave up their address. Revoke the token, or change the contact.
 - A mail that is ingested again with `issueAccessToken` gets a new token, also after you revoked the first one, but only
   while the ticket still belongs to that address.
