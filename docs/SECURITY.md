@@ -75,12 +75,13 @@ What an agent writes while their account is deleted may keep their id as its aut
   - It is read again before a message is written, after your `beforeMessageSend` hook, together with the token itself. A
     request that has passed that second look still goes through: we cannot lock Better Auth's row.
   - When Better Auth changes the address, the contacts of the account in every organization get the new one, and their
-    tokens are deleted. If you change it by SQL or in an application without this plugin, or if this step fails, which is
-    logged, it happens with the user's next ticket or the next token you issue. Until then the old tokens are refused but
+    tokens are deleted. If you change it by SQL or in an application without this plugin, or if this step does not succeed,
+    it happens with the user's next ticket or the next token you issue. Until then the old tokens are refused but
     still stored: if the account gets its old address back, they work again.
   - **Issue a token first, then read the contact, and send the token to the address you find there.** Issuing takes over the
     account's current address. If you read the contact before that, you may send a working token to the old one.
-  - No token can be issued for the contact of a deleted account (`CONTACT_NOT_FOUND`).
+  - No token can be issued for the contact of a deleted account (`CONTACT_NOT_FOUND`). If an agent has made sure that the
+    address is still right, they can create a contact for it, merge the old one into that, and issue a token then.
   - A visitor has no account, so nobody can know that they gave up their address. Revoke the token, or change the contact.
 - A mail that is ingested again with `issueAccessToken` gets a new token, also after you revoked the first one, but only
   while the ticket still belongs to that address.

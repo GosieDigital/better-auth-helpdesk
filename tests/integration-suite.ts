@@ -1095,6 +1095,21 @@ export function integrationSuite(
           expect([await tokens(), await read()]).toEqual([1, 401]);
           expect(await codeOf(issue())).toBe("CONTACT_NOT_FOUND");
         }
+        // Unless an agent says whose tickets they are now, as docs/SECURITY.md describes.
+        const gone = await holder();
+        const { id: sourceId } = await gone.contact();
+        const agent = await signUp(gone.auth, address());
+        await gone.context.internalAdapter.deleteUser(gone.user.id);
+        const { contact } = await gone.auth.api.createHelpdeskContact({
+          body: { email: gone.user.email },
+          headers: agent.headers,
+        });
+        await gone.auth.api.mergeHelpdeskContacts({
+          body: { sourceId, targetId: contact.id },
+          headers: agent.headers,
+        });
+        expect([await gone.read(await gone.issue()), await gone.read()]).toEqual([200, 401]);
+
         const { api } = instance({ customers: { allowAnonymous: true } });
         const { ticket, accessToken } = await api.createHelpdeskCustomerTicket({
           body: { email: address(), subject: "S", body: "B" },
