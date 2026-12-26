@@ -230,9 +230,10 @@ async function run(name: string, choice: number[]): Promise<Outcome> {
     "a ticket without a contact",
     "`helpdeskTicket` t LEFT JOIN `helpdeskContact` x ON x.id = t.`contactId` WHERE x.id IS NULL",
   );
+  // `mergedIntoId` is text, also where ids are numbers.
   await orphans(
     "a contact merged into nobody",
-    "`helpdeskContact` t LEFT JOIN `helpdeskContact` x ON x.id = t.`mergedIntoId` WHERE t.`mergedIntoId` IS NOT NULL AND x.id IS NULL",
+    "`helpdeskContact` t LEFT JOIN `helpdeskContact` x ON CONCAT(x.id, '') = t.`mergedIntoId` WHERE t.`mergedIntoId` IS NOT NULL AND x.id IS NULL",
   );
   if (operation !== "anonymize" && !refused) {
     await orphans(
