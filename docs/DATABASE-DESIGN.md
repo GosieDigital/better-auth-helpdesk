@@ -143,7 +143,8 @@ agents: there, pause your import of mail for that address.
   fewer. Serial ids are always inserted at the end, and nobody waited.
 
   **What helps:** `READ COMMITTED`, with which MySQL does not do this. It is a setting of your server or pool,
-  `SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED` for each connection, and the plugin does not change it. Otherwise
+  `SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED` for each connection, and the plugin does not change it. Our whole
+  MySQL suite and `test:races` pass with it on 8.4. Otherwise
   erase such contacts when little is going on. A buffer pool that holds your data makes it several times shorter.
 - **Anybody, for a short time, if the tables have only a few hundred rows** and the database is MySQL. If 100 ids are a
   large part of a table, MySQL reads and locks all of it. The longest wait was about 75 ms.
