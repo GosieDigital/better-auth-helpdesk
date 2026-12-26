@@ -74,7 +74,9 @@ export function deadlockTest(name: string, pool: Pool) {
           if (method !== "deleteMany" && method !== "updateMany") return own;
           return async (input: { model: string }) => {
             const result = await own(input).catch((error: { code?: string }) => {
-              if (error.code === "ER_LOCK_DEADLOCK") deadlocks++;
+              // Only `forgetUser` updates messages. An erasure has always been repeated.
+              const forgetting = method === "updateMany" && input.model === "helpdeskMessage";
+              if (forgetting && error.code === "ER_LOCK_DEADLOCK") deadlocks++;
               throw error;
             });
             if (method === "deleteMany" && input.model === "helpdeskMessage" && ++deletions === 1) {

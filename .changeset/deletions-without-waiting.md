@@ -2,7 +2,7 @@
 "@gosiedigital/better-auth-helpdesk": patch
 ---
 
-Deleting and merging contacts, and deleting users, no longer holds up everybody else.
+Deleting and merging contacts, and deleting users, holds up others far less.
 
 **This needs a migration: nine new indexes, and nothing else.** Run `npx auth@latest migrate`, or `generate` and your ORM's
 migration. Without them everything still works, but deleting is slow. `docs/UPGRADING.md` has the order, what to do with
@@ -10,7 +10,8 @@ large tables, and what to do if the migration is interrupted.
 
 - **On MySQL,** erasing a contact or deleting a user made visitors wait who had nothing to do with it, for up to 50 seconds,
   and then failed their request. The plugin now looks for the rows first and names them by their id. In tables with only a few
-  hundred rows, others can still wait for a moment. **On PostgreSQL,** erasing a contact with thousands of tickets now ends.
+  hundred rows, others can still wait for a moment. **Erasing thousands of tickets with random ids can still make a whole
+  helpdesk wait on MySQL, unless it runs with `READ COMMITTED`,** and takes about twice as long as before. **On PostgreSQL,** erasing a contact with thousands of tickets now ends.
 - **An agent whose account is deleted while they write gets the right answer.** If their ticket or message was stored, it is a
   success with `assigneeId: null` and `authorUserId: null`. Until now a ticket was stored and the answer was
   `INVALID_ASSIGNEE`. Assigning an existing ticket is unchanged. If nothing was stored, the answer is
@@ -19,6 +20,9 @@ large tables, and what to do if the migration is interrupted.
   can still stay where the database has no foreign keys, as on MySQL with Better Auth's migration.
   `docs/DATABASE-DESIGN.md` shows how to find and remove it.
 - **A repeated request** with an idempotency key is refused with `HELPDESK_UNAUTHORIZED` if the account is gone by then.
+
+**New: an erasure can answer `CONTACT_CONFLICT` while somebody files tickets for that contact without pause.** It tries five
+times and then deletes nothing. Stop the sender and erase again, see `docs/DATABASE-DESIGN.md`.
 
 **Custom repositories** keep working. New and optional: `contacts.hold` and `tickets.idsByContact`, with a third argument for
 `contacts.erase`. `forgetUser` is no longer called inside of a transaction.

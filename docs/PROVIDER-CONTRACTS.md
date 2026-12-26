@@ -53,7 +53,8 @@ contract tests do.
     ids of all of them, and has to delete these tickets too. If you find one that is not in the list, return -1.
   - `lock` has not changed.
 - **`forgetUser` is no longer called inside of `transaction`,** so that each of its steps sees what is committed by then. If
-  yours has to be all or nothing, open a transaction in it.
+  yours has to be all or nothing, open a transaction in it. It must also repeat what lost a deadlock, for example against
+  an erasure. Your `transaction` no longer does that for it.
 - `anonymize` is now called before `accessTokens.deleteByContact`, not after it.
 
 ## Realtime

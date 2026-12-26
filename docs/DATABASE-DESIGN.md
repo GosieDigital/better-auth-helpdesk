@@ -121,19 +121,35 @@ Both are about MySQL and its default isolation, `REPEATABLE READ`. The code is t
 
 `bun run test:races` runs deletions and merges against other requests in every order of their steps.
 
-**An erasure can lose against whoever files without pause.** If tickets for the contact keep arriving faster than one attempt
-takes, all five attempts fail, and nothing is erased. In our measurement, one visitor who sends the next ticket as soon as the
-last one is stored made 20 of 40 erasures fail on PostgreSQL and 35 to 36 of 40 on MySQL, and two such visitors nearly all.
-With 20 ms or more between tickets, all 40 succeeded. Merging, anonymizing and other contacts are not affected. If it happens,
-stop the sender first, with `customers.canSubmit` or a rate limit, and erase again. In production, Better Auth's rate limit
-already keeps each client to 5 new tickets a minute.
+**An erasure can lose against whoever files without pause.** An attempt fails if a ticket for the contact is stored between
+its look for the tickets and its lock on the contact, and one that is just being filed is enough. After five such attempts
+the answer is `CONTACT_CONFLICT`, and nothing is erased. On our machine, one visitor who sent the next ticket as soon as the
+last one was stored made 20 of 40 erasures fail on PostgreSQL and 35 to 36 of 40 on MySQL, and two such visitors nearly all.
+With about 20 ms between tickets, all 40 succeeded. A slower connection to the database needs longer pauses. Merging,
+anonymizing and other contacts are not affected.
+
+If it happens, stop the sender and erase again. For the customers' form, `customers.canSubmit` can refuse them, and in
+production Better Auth's rate limit allows each client 5 tickets a minute. Neither applies to `ingestHelpdeskTicket` or to
+agents: there, pause your import of mail for that address.
 
 ### Who still waits
 
 - **Whoever has to do with the contact** that is being deleted or merged.
+- **Anybody, while thousands of tickets are erased on MySQL with random ids.** The erasure locks rows only. But if a new row
+  has to go into a full page of the table, MySQL splits the page and turns the lock on the row after the split into one on
+  the end of the page before it. Whoever wants to insert there waits until the erasure is finished, or fails after
+  `innodb_lock_wait_timeout`, 50 seconds. If they are filing a ticket, they hold the counter, and everybody in the same
+  helpdesk waits behind them. We saw it in every series of erasures of 10,000 tickets, for 5 to 37 seconds, and in none of 1,000 or
+  fewer. Serial ids are always inserted at the end, and nobody waited.
+
+  **What helps:** `READ COMMITTED`, with which MySQL does not do this. It is a setting of your server or pool,
+  `SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED` for each connection, and the plugin does not change it. Otherwise
+  erase such contacts when little is going on. A buffer pool that holds your data makes it several times shorter.
 - **Anybody, for a short time, if the tables have only a few hundred rows** and the database is MySQL. If 100 ids are a
-  large part of a table, MySQL reads and locks all of it. [Measured](PERFORMANCE.md#while-somebody-is-deleted).
+  large part of a table, MySQL reads and locks all of it. The longest wait was about 75 ms.
 - **`purgeHelpdeskOrganization`** deletes by tenant and still locks gaps.
+
+All of it is [measured](PERFORMANCE.md#while-somebody-is-deleted).
 
 ## Ids of deleted users
 

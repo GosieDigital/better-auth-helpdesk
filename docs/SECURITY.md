@@ -131,6 +131,9 @@ database has no foreign keys. [How to find and remove it.](DATABASE-DESIGN.md#id
 - After `anonymize`, a ticket that came by mail keeps a hash of the address together with the mail's `idempotencyKey`, so
   that a repeated mail is recognized. Whoever has the database and that key can test whether an address is the one.
   `erase` removes it.
+- **An erasure can answer `CONTACT_CONFLICT`,** and has then deleted nothing. Somebody has changed or merged the contact
+  meanwhile, or files tickets for it without pause. Try again, and see
+  [DATABASE-DESIGN.md](DATABASE-DESIGN.md#two-rules-for-whoever-changes-this) if it goes on.
 - Both need real transactions and refuse with `TRANSACTIONS_REQUIRED` otherwise.
 - The user account is Better Auth's. Deleting it does not delete the contact, only the reference. Do both, contact first.
 - An export has what the helpdesk knows about the contact, a page of tickets at a time. Agents' ids are left out. Their

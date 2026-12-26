@@ -601,9 +601,16 @@ export function integrationSuite(
         await Promise.all(visitors);
         if (refused) {
           expect([round % 3, refused]).toEqual([0, "CONTACT_CONFLICT"]);
-          for (const { ticket } of filed) {
+          for (const { ticket, conversation } of filed) {
             const kept = await store.tickets.findById(instanceScope, ticket.id);
-            expect(kept?.contactId).toBe(contactId);
+            const page = { conversationId: conversation.id, limit: 5, order: "asc" } as const;
+            const { items } = await store.messages.list(instanceScope, page);
+            const thread = await store.conversations.findById(instanceScope, conversation.id);
+            expect([kept?.contactId, thread?.ticketId, items.length]).toEqual([
+              contactId,
+              ticket.id,
+              1,
+            ]);
           }
           // As soon as nobody files any more, it succeeds, and takes all of them.
           await api.deleteHelpdeskContact({ body: { contactId, mode: "erase" }, headers });

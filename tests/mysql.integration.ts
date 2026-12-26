@@ -36,7 +36,7 @@ for (const generateId of [undefined, "serial"] as const) {
   const query = async (text: string) =>
     (await holder.query(text))[0] as unknown as Record<string, unknown>[];
   waitsTest(`MySQL, ${generateId ?? "default"} ids`, { holder, others, query }, generateId);
-  // Ascending ids of messages follow those of tickets, so there is nothing to collide.
+  // The test gives two messages ids of its own, and serial ones are numbers.
   if (!generateId) deadlockTest("MySQL", holder);
 }
 
