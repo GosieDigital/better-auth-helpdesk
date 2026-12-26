@@ -242,8 +242,8 @@ async function run(name: string, choice: number[]): Promise<Outcome> {
   if (refused) {
     const found = await count("SELECT COUNT(*) AS c FROM `helpdeskTicket`");
     const tokens = await count("SELECT COUNT(*) AS c FROM `helpdeskAccessToken`");
-    if (found !== 3 || tokens !== 2)
-      wrong.push(`${found} tickets and ${tokens} tokens, not 3 and 2`);
+    if (found !== 3 || tokens !== 3)
+      wrong.push(`${found} tickets and ${tokens} tokens, not 3 each`);
   } else if (erase) {
     const all = [a, b, c].map(({ id }) => `'${id}'`).join();
     await orphans("a contact that was erased", `\`helpdeskContact\` WHERE id IN (${all})`);
