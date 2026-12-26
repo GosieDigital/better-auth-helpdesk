@@ -346,6 +346,12 @@ export function repositoryContract(
       expect(await repo.contacts.lock(A, id, { version: version + 1 })).toBeNull();
       expect(await repo.contacts.lock(A, id, { identityKey: "another" })).toBeNull();
       expect(await repo.contacts.lock(B, id, { version, identityKey })).toBeNull();
+      // The same conditions, but it only says whether.
+      expect(await repo.contacts.hold?.(A, id, { version, identityKey })).toBe(true);
+      expect(await repo.contacts.hold?.(A, id, { version: version + 1 })).toBe(false);
+      expect(await repo.contacts.hold?.(A, id, { identityKey: "another" })).toBe(false);
+      expect(await repo.contacts.hold?.(B, id, { version, identityKey })).toBe(false);
+      expect(await repo.contacts.findById(A, id)).toEqual(await repo.contacts.lock(A, id));
       // It locks, and changes nothing.
       expect(await repo.contacts.findById(A, id)).toEqual(contact);
     });
@@ -491,6 +497,7 @@ export function repositoryContract(
         const now = new Date();
         await repo.contacts.markMerged(scope, a.id, b.id, now);
         expect(await repo.contacts.lock(scope, a.id)).toBeNull();
+        expect(await repo.contacts.hold?.(scope, a.id)).toBe(false);
         expect(await repo.contacts.update(scope, a.id, { name: "x" }, { version: 0 })).toBeNull();
         expect(await repo.contacts.anonymize(scope, a.id, now)).toBeNull();
         expect(await repo.contacts.erase(scope, a.id)).toBeNull();
@@ -569,6 +576,117 @@ export function repositoryContract(
         expect(await repo.tickets.findById(scope, kept.id)).toEqual(kept);
         expect((await inThread(theirs.conversation.id)).items).toHaveLength(1);
         expect(await repo.accessTokens.findByHash(theirToken)).not.toBeNull();
+      });
+
+      // With `hold` and `idsByContact`, nobody moves the tickets of merged contacts before an erasure.
+      test("erasing covers what is still with a merged contact, and refuses a ticket it was not told about", async () => {
+        if (!repo.contacts.hold || !repo.tickets.idsByContact) return;
+        const scope: HelpdeskScope = { type: "organization", id: "erase-merged" };
+        for (const last of [false, true]) {
+          const [old, contact] = [await contactIn(scope), await contactIn(scope)];
+          await repo.contacts.markMerged(scope, old.id, contact.id, new Date());
+          const tickets = [
+            await ticketIn(scope, LONG_AGO, old.id),
+            await ticketIn(scope, LONG_AGO, contact.id),
+          ];
+          const threads = [];
+          const tokens = [];
+          for (const ticket of tickets) {
+            threads.push(await messageBy(scope, ticket));
+            tokens.push(await tokenFor(scope, ticket));
+          }
+          const kept = await ticketIn(scope);
+          const ids: string[] = [];
+          for (const { id } of [contact, old]) {
+            ids.push(...((await repo.tickets.idsByContact?.(scope, id)) ?? []));
+          }
+          expect(ids.sort()).toEqual(tickets.map(({ id }) => id).sort());
+
+          // The caller rolls back, as the core does.
+          for (const missing of ids) {
+            const others = ids.filter((id) => id !== missing);
+            const attempt = repo.transaction(async (tx) => {
+              expect(await tx.contacts.erase(scope, contact.id, others)).toBe(-1);
+              throw new Error("rolled back");
+            });
+            await expect(attempt).rejects.toThrow("rolled back");
+          }
+          const erased = repo.transaction((tx) =>
+            last
+              ? tx.contacts.erase(scope, contact.id, [], [old.id])
+              : tx.contacts.erase(scope, contact.id, ids),
+          );
+          expect(await erased).toBe(1);
+          for (const { id } of [old, contact]) {
+            expect(await repo.contacts.findById(scope, id)).toBeNull();
+          }
+          for (const { id } of tickets) expect(await repo.tickets.findById(scope, id)).toBeNull();
+          for (const { conversation } of threads) {
+            expect(await repo.conversations.findById(scope, conversation.id)).toBeNull();
+            const query = { conversationId: conversation.id, limit: 5, order: "asc" } as const;
+            expect((await repo.messages.list(scope, query)).items).toEqual([]);
+          }
+          for (const token of tokens) expect(await repo.accessTokens.findByHash(token)).toBeNull();
+          expect(await repo.tickets.findById(scope, kept.id)).toEqual(kept);
+        }
+      });
+
+      test("ids of another scope change nothing", async () => {
+        const scope: HelpdeskScope = { type: "organization", id: "victim" };
+        const [old, contact] = [await contactIn(scope), await contactIn(scope)];
+        const target = await contactIn(scope);
+        await repo.contacts.markMerged(scope, old.id, contact.id, LONG_AGO);
+        const ticket = await ticketIn(scope, LONG_AGO, contact.id);
+        const leftover = await ticketIn(scope, LONG_AGO, old.id);
+        const { conversation, message } = await messageBy(scope, ticket);
+        const tokens = [await tokenFor(scope, ticket), await tokenFor(scope, leftover)];
+        const all = async () => ({
+          contacts: [
+            await repo.contacts.findById(scope, old.id),
+            await repo.contacts.findById(scope, contact.id),
+            await repo.contacts.findById(scope, target.id),
+          ],
+          tickets: [
+            await repo.tickets.findById(scope, ticket.id),
+            await repo.tickets.findById(scope, leftover.id),
+          ],
+          conversation: await repo.conversations.findById(scope, conversation.id),
+          message: await repo.messages.list(scope, {
+            conversationId: message.conversationId,
+            limit: 5,
+            order: "asc",
+          }),
+          tokens: [
+            await repo.accessTokens.findByHash(tokens[0] ?? ""),
+            await repo.accessTokens.findByHash(tokens[1] ?? ""),
+          ],
+        });
+        const before = await all();
+        expect(JSON.stringify(before)).not.toContain("null,null");
+        const ids = [ticket.id, leftover.id];
+        const now = new Date();
+        const intruder = await contactIn(B);
+        expect(await repo.contacts.erase(B, contact.id)).toBeNull();
+        expect(await repo.contacts.erase(B, contact.id, ids)).toBeNull();
+        // The last attempt, which locks by contact.
+        if (repo.contacts.hold) {
+          const contacts = [contact.id, old.id];
+          expect(await repo.contacts.erase(B, contact.id, [], contacts)).toBeNull();
+          const own = await contactIn(B);
+          expect(await repo.contacts.erase(B, own.id, [], contacts)).toBe(0);
+        }
+        expect(await repo.contacts.anonymize(B, contact.id, now)).toBeNull();
+        await repo.contacts.markMerged(B, contact.id, intruder.id, now);
+        await repo.tickets.reassignContact(B, contact.id, intruder.id);
+        await repo.accessTokens.deleteByContact(B, contact.id);
+        await repo.accessTokens.deleteByContact(B, old.id);
+        await repo.accessTokens.deleteByTicket(B, ticket.id);
+        await repo.accessTokens.deleteExpired(B, ticket.id, new Date(Date.now() + 1e9));
+        expect((await repo.tickets.idsByContact?.(B, contact.id)) ?? []).toEqual([]);
+        expect((await repo.contacts.hold?.(B, contact.id)) ?? false).toBe(false);
+        // A contact of their own, with somebody else's tickets in the list.
+        expect(await repo.contacts.erase(B, intruder.id, ids)).toBe(0);
+        expect(await all()).toEqual(before);
       });
 
       test("deletes the tokens of one contact", async () => {

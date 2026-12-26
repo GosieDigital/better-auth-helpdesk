@@ -1,14 +1,20 @@
 #!/usr/bin/env bash
-# Upgrades databases that the published 0.0.2 created and filled: with Better Auth's own migration
+# Upgrades databases that a published version created and filled: with Better Auth's own migration
 # on SQLite, PostgreSQL and MySQL, and with the ones that Drizzle and Prisma generate. Also checks
-# what docs/UPGRADING.md says about databases that this version creates.
-# Needs the same servers as orm.sh.
+# what docs/UPGRADING.md says about databases that this version creates, and about a migration that
+# was interrupted.
+# Needs the same servers as orm.sh. Usage: upgrade.sh [version]; all of them without one.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+if [ $# -eq 0 ]; then
+  for version in 0.0.2 0.0.3; do bash scripts/upgrade.sh "$version"; done
+  exit
+fi
 extra_databases=(native fresh)
 source scripts/orm-lib.sh
 
-published=0.0.2
+export PUBLISHED_VERSION=$1
+published=$1
 bun add --dev --exact --silent "helpdesk-published@npm:@gosiedigital/better-auth-helpdesk@$published"
 export NATIVE_PG_URL NATIVE_MYSQL_URL
 NATIVE_PG_URL=$(with_database "$TEST_POSTGRES_URL" "native_$suffix")
@@ -39,6 +45,12 @@ run_drizzle() {
   UPGRADE_STEP=before bun test ./tests/upgrade/drizzle.integration.ts
   drizzle_step current pg postgresql "$DRIZZLE_PG_URL"
   drizzle_step current mysql mysql "$DRIZZLE_MYSQL_URL"
+  # Again: there must be nothing left to generate or to apply.
+  local files
+  files=$(ls "$out"/drizzle-{pg,mysql}/*.sql)
+  drizzle_step current pg postgresql "$DRIZZLE_PG_URL"
+  drizzle_step current mysql mysql "$DRIZZLE_MYSQL_URL"
+  [ "$files" = "$(ls "$out"/drizzle-{pg,mysql}/*.sql)" ] || { echo "Not idempotent"; exit 1; }
   UPGRADE_STEP=after bun test ./tests/upgrade/drizzle.integration.ts
 }
 
@@ -61,6 +73,8 @@ run_prisma() {
   UPGRADE_STEP=before bun test ./tests/upgrade/prisma.integration.ts
   prisma_step current
   UPGRADE_STEP=after bun test ./tests/upgrade/prisma.integration.ts
+  bunx prisma migrate diff --from-config-datasource --exit-code \
+    --to-schema "$out/prisma-current/schema.prisma"
 }
 run_native() { bun test ./tests/upgrade/native.integration.ts; }
 
@@ -80,4 +94,6 @@ for target in native drizzle prisma; do
     cat "$target.log"
   fi
 done
-exit "$failed"
+[ "$failed" = 0 ] || exit 1
+# Only from the version before this one: with it, a migration is nothing but the new indexes.
+if [ "$published" = 0.0.3 ]; then bun tests/upgrade/interrupted.ts; fi

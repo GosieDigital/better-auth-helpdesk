@@ -13,7 +13,7 @@ trap 'rm -rf "$work"' EXIT
 run() {
   local better_auth=${1%%+*} zod=${1#*+} dir="$work/$1"
   mkdir "$dir"
-  cp -r "$root"/{src,tests,package.json,tsconfig.json} "$dir"
+  cp -r "$root"/{src,tests,docs,package.json,tsconfig.json} "$dir"
   cd "$dir"
   bun add --dev --exact "better-auth@$better_auth" >/dev/null 2>&1
   [ "$zod" = "$1" ] || bun add --exact "zod@$zod" >/dev/null 2>&1

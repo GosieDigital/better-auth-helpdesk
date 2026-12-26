@@ -45,4 +45,4 @@ agent files while their account is deleted is no longer left assigned to them.
 
 **Custom repositories** keep working. They can add the new, optional `contacts.listByUser`.
 
-No migration is needed.
+This change needs no migration.
