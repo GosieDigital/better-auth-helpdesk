@@ -142,7 +142,7 @@ one of about 2,000 requests waited, 91 ms on MySQL 8.0 and 64 ms on 8.4, both wi
 | Erasing 10,000                  | 19 s, slowest 19 s   | **44 s, slowest 32 s**    | not finished when we stopped it | **4.1 s**       |
 | Erasing 75 of 150 tickets, wait | ~26 ms               | ~75 ms                    |                                 |                 |
 
-So on MySQL with random ids a large erasure takes about twice as long as in 0.0.3, because it looks for each row before it
+So on MySQL with random ids an erasure takes about twice as long as in 0.0.3, also with 1,000 tickets (6.0 instead of 2.8 s), because it looks for each row before it
 deletes it. The nine indexes alone, without writing by id, made ten requests wait for it instead of three.
 
 Filing a ticket takes as long as before: five alternating runs of 2,000 each had medians of 5.0 to 5.9 ms before and 5.1 to

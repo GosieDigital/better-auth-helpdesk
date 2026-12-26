@@ -11,7 +11,7 @@ large tables, and what to do if the migration is interrupted.
 - **On MySQL,** erasing a contact or deleting a user made visitors wait who had nothing to do with it, for up to 50 seconds,
   and then failed their request. The plugin now looks for the rows first and names them by their id. In tables with only a few
   hundred rows, others can still wait for a moment. **Erasing thousands of tickets with random ids can still make a whole
-  helpdesk wait on MySQL, unless it runs with `READ COMMITTED`,** and takes about twice as long as before. **On PostgreSQL,** erasing a contact with thousands of tickets now ends.
+  helpdesk wait on MySQL, unless it runs with `READ COMMITTED`,** and with random ids an erasure takes about twice as long as before. **On PostgreSQL,** erasing a contact with thousands of tickets now ends.
 - **An agent whose account is deleted while they write gets the right answer.** If their ticket or message was stored, it is a
   success with `assigneeId: null` and `authorUserId: null`. Until now a ticket was stored and the answer was
   `INVALID_ASSIGNEE`. Assigning an existing ticket is unchanged. If nothing was stored, the answer is

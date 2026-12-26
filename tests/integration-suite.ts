@@ -562,6 +562,12 @@ export function integrationSuite(
       expect(await store.contacts.findById(instanceScope, contactId)).toBeNull();
     });
 
+    /** Drizzle wraps the error of the database. */
+    const createdTwice = (error: { code?: string; sql?: string; cause?: unknown }): boolean =>
+      error.code === "ER_LOCK_DEADLOCK"
+        ? /^insert into `helpdeskContact`/i.test(error.sql ?? "")
+        : error.cause instanceof Error && createdTwice(error.cause);
+
     test("a visitor files without pause while they are erased, merged and changed", async () => {
       const store = await repository();
       const { api, headers, contact } = await desk();
@@ -574,10 +580,14 @@ export function integrationSuite(
         let done = false;
         const visitor = async () => {
           while (!done) {
-            filed.push(
-              await api.ingestHelpdeskTicket({
-                body: { email, subject: "S", body: "B", issueAccessToken: true },
-              }),
+            const body = { email, subject: "S", body: "B", issueAccessToken: true };
+            await api.ingestHelpdeskTicket({ body }).then(
+              (ticket) => filed.push(ticket),
+              (error) => {
+                // As in 0.0.3: both visitors create the contact again as soon as it is gone, and
+                // MySQL ends one of them. Nothing is stored, and they file again. Nothing else is accepted.
+                if (!createdTwice(error)) throw error;
+              },
             );
           }
         };
