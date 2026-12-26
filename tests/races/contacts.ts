@@ -20,15 +20,17 @@ const seconds = Number(process.env.RACE_SECONDS ?? 120);
 
 // A into B, B into C, each with a ticket and a token that 0.0.2 left there. The reply is to the
 // ticket of one of them. In a merge, the source is the contact that is locked first or second.
-// "erase-last" is the fifth attempt, after four that have missed a ticket. "two" are two visitors:
+// "erase-last" is the fifth attempt, after four that have missed a ticket. "own" is the contact's
+// account, which gets another address. "merge" merges somebody into the contact, "away" merges the
+// contact into somebody. "two" are two visitors, and "many" has 110 more merged contacts:
 // thousands of orders, so the erasure stops only at its locks, its first read and its commit there.
 const CASES = [
   ...["a", "b", "c"].flatMap((at) => [`erase reply ${at}`, `anonymize reply ${at}`]),
   "erase file c",
   "anonymize file c",
   ...[
-    ...["reply a", "reply b", "reply c", "file c", "two c"],
-    ...["token c", "address c", "merge c", "erase c"],
+    ...["reply a", "reply b", "reply c", "conversation c", "file c", "two c"],
+    ...["token c", "address c", "own c", "merge c", "away c", "erase c", "many c"],
   ].map((write) => `erase-last ${write}`),
   ...["first", "second"].flatMap((at) => [
     `merge file ${at}`,
@@ -41,9 +43,12 @@ const CASES = [
 /** What the other one is told if the contact is gone already. */
 const TOO_LATE: Record<string, string[]> = {
   reply: ["CONVERSATION_NOT_FOUND"],
+  conversation: ["TICKET_NOT_FOUND"],
   token: ["CONTACT_NOT_FOUND", "TICKET_NOT_FOUND"],
   address: ["CONTACT_CONFLICT"],
   merge: ["CONTACT_CONFLICT"],
+  away: ["CONTACT_CONFLICT"],
+  many: ["CONVERSATION_NOT_FOUND"],
   erase: ["CONTACT_NOT_FOUND"],
 };
 
@@ -55,6 +60,21 @@ const options = {
   customers: { allowAnonymous: true, canSubmit: () => true },
 };
 const plain = await createAuth(options, overrides);
+// Better Auth creates foreign keys on PostgreSQL and none on MySQL. A host may have added them.
+if (process.env.RACE_KEYS && kind === "mysql") {
+  for (const [table, column, other] of [
+    ["Ticket", "contactId", "Contact"],
+    ["Conversation", "ticketId", "Ticket"],
+    ["Conversation", "contactId", "Contact"],
+    ["Message", "conversationId", "Conversation"],
+    ["AccessToken", "ticketId", "Ticket"],
+    ["AccessToken", "contactId", "Contact"],
+  ]) {
+    await query(
+      `ALTER TABLE helpdesk${table} ADD FOREIGN KEY (${column}) REFERENCES helpdesk${other} (id)`,
+    );
+  }
+}
 const store = await repositoryOf(plain);
 const scope: HelpdeskScope = { type: "instance", id: "default" };
 const schedule = new Schedule(server);
@@ -119,6 +139,8 @@ const ticketsOf = async ({ id }: Person) =>
   (await query(`SELECT id FROM \`helpdeskTicket\` WHERE \`contactId\` = '${id}'`)).map((row) =>
     String(row.id),
   );
+const tokensOf = ({ id }: Person) =>
+  count(`SELECT COUNT(*) AS c FROM \`helpdeskAccessToken\` WHERE \`contactId\` = '${id}'`);
 const reply = async (ticketId: string) => {
   const [conversation] = await query(
     `SELECT id FROM \`helpdeskConversation\` WHERE \`ticketId\` = '${ticketId}'`,
@@ -130,6 +152,60 @@ const reply = async (ticketId: string) => {
     });
 };
 const count = async (sql: string) => Number((await query(sql))[0]?.c);
+const MANY = 110;
+/** Merged contacts, each with a ticket that 0.0.2 left there. The ticket of the last one. */
+async function many({ id: target }: Person): Promise<string> {
+  const all = Array.from({ length: MANY }, (_, k) => `${String(k).padStart(3, "0")}-${++n}`);
+  /** One row for each. With serial ids, the database gives them. */
+  const insert = async (table: string, row: (key: string, k: number) => Record<string, string>) => {
+    const rows = all.map((key, k) => ({
+      ...(ids !== "serial" && { id: `'${table}-${key}'` }),
+      scopeKey: "'instance:default'",
+      createdAt: "NOW()",
+      ...row(key, k),
+    }));
+    const columns = Object.keys(rows[0] ?? {}).map((column) => `\`${column}\``);
+    const values = rows.map((one) => `(${Object.values(one).join()})`);
+    await query(`INSERT INTO \`helpdesk${table}\` (${columns.join()}) VALUES ${values.join()}`);
+  };
+  const idsOf = async (table: string, key: string) =>
+    (await query(`SELECT id FROM \`helpdesk${table}\` WHERE ${key} ORDER BY id DESC LIMIT ${MANY}`))
+      .map((row) => String(row.id))
+      .reverse();
+  await insert("Contact", (key) => ({
+    identityKey: `'merged:${key}'`,
+    email: "''",
+    emailVerified: "FALSE",
+    version: "0",
+    mergedIntoId: `'${target}'`,
+    mergedAt: "NOW()",
+  }));
+  const contacts = await idsOf("Contact", "`identityKey` LIKE 'merged:%-%'");
+  await insert("Ticket", (key, k) => ({
+    contactId: `'${contacts[k]}'`,
+    subject: "'S'",
+    status: "'open'",
+    priority: "'normal'",
+    version: "1",
+    dedupeKey: `'many-${key}'`,
+    updatedAt: "NOW()",
+  }));
+  const tickets = await idsOf("Ticket", "`dedupeKey` LIKE 'many-%'");
+  await insert("Conversation", (_, k) => ({
+    ticketId: `'${tickets[k]}'`,
+    contactId: `'${contacts[k]}'`,
+    channel: "'many'",
+  }));
+  const conversations = await idsOf("Conversation", "`channel` = 'many'");
+  await insert("Message", (key, k) => ({
+    conversationId: `'${conversations[k]}'`,
+    authorType: "'contact'",
+    visibility: "'public'",
+    body: "'B'",
+    dedupeKey: `'many-${key}'`,
+  }));
+  return tickets.at(-1) ?? "";
+}
 
 async function run(name: string, choice: number[]): Promise<Outcome> {
   const [operation, write = "", at = ""] = name.split(" ");
@@ -169,18 +245,31 @@ async function run(name: string, choice: number[]): Promise<Outcome> {
       await store.accessTokens.create(scope, { tokenHash, ticketId, contactId, expiresAt });
     }
     const { api: other } = writer;
-    const newcomer = write === "merge" ? await contact() : a;
-    if (write === "merge") people.push(newcomer);
-    const ticketId = tickets[at] ?? "";
+    const newcomer = ["merge", "away"].includes(write) ? await contact() : a;
+    if (newcomer !== a) people.push(newcomer);
+    const ticketId = write === "many" ? await many(c) : (tickets[at] ?? "");
+    let userId = "";
+    if (write === "own") {
+      const { internalAdapter } = await plain.$context;
+      const user = { name: "Own", email: c.email };
+      userId = String((await internalAdapter.createUser(user as never, undefined as never)).id);
+      await query(`UPDATE \`helpdeskContact\` SET \`userId\` = '${userId}' WHERE id = '${c.id}'`);
+    }
     const others: Record<string, () => Promise<unknown>> = {
       reply: await reply(ticketId),
+      conversation: () =>
+        other.createHelpdeskConversation({ body: { ticketId, channel: "late" }, headers }),
       token: () => other.issueHelpdeskAccessToken({ body: { ticketId } }),
       address: () =>
         other.updateHelpdeskContact({
           body: { contactId: c.id, email: `new-${c.email}` },
           headers,
         }),
+      many: await reply(ticketId),
+      own: async () =>
+        (await writer.$context).internalAdapter.updateUser(userId, { email: `new-${c.email}` }),
       merge: () => merge(newcomer, c, other),
+      away: () => merge(c, newcomer, other),
       erase: () =>
         other.deleteHelpdeskContact({ body: { contactId: c.id, mode: "erase" }, headers }),
     };
@@ -189,7 +278,7 @@ async function run(name: string, choice: number[]): Promise<Outcome> {
     const { api } = operation === "erase-last" ? last : deleter;
     attempts = 0;
     reads = 0;
-    brief = write === "two";
+    brief = ["two", "many"].includes(write);
     remove = () => api.deleteHelpdeskContact({ body: { contactId: c.id, mode }, headers });
   }
 
@@ -214,15 +303,19 @@ async function run(name: string, choice: number[]): Promise<Outcome> {
   // Everything stays then, also what 0.0.2 left with merged contacts.
   const { trace } = schedule;
   const committed = (who: string) => trace.includes(`${who}:commit`);
+  // Or it is itself merged into somebody, and is not there any more.
+  const refusal = { merge: "CONTACT_CONFLICT", away: "CONTACT_NOT_FOUND" }[write];
   const refused =
-    write === "merge" &&
-    out.deletion === "CONTACT_CONFLICT" &&
+    erase &&
+    refusal !== undefined &&
+    out.deletion === refusal &&
     out.writer === "ok" &&
     committed("writer") &&
     !committed("deletion");
   // Of a merge or a second erasure and this one, one happens and the other one is told.
   const both = Number(out.writer === "ok") + Number(out.deletion === "ok");
-  if (erase && ["merge", "erase"].includes(write) && both !== 1) wrong.push(`${both} succeeded`);
+  if (erase && ["merge", "away", "erase"].includes(write) && both !== 1)
+    wrong.push(`${both} succeeded`);
   const orphans = async (what: string, sql: string) => {
     if ((await count(`SELECT COUNT(*) AS c FROM ${sql}`)) > 0) wrong.push(what);
   };
@@ -265,7 +358,9 @@ async function run(name: string, choice: number[]): Promise<Outcome> {
     const contacts = await count(
       `SELECT COUNT(*) AS c FROM \`helpdeskContact\` WHERE \`deletedAt\` IS NULL AND id IN (${people.map(({ id }) => `'${id}'`).join()})`,
     );
-    if (found !== 3 || tokens !== 3 || contacts !== 4)
+    // A merge takes the contact's own ticket along and ends its token.
+    const left = write === "away" ? (await tokensOf(c)) + (await ticketsOf(c)).length : 0;
+    if (found !== 3 || left !== 0 || contacts !== 4 || tokens !== (write === "away" ? 2 : 3))
       wrong.push(`${found} tickets, ${tokens} tokens and ${contacts} contacts, not 3, 3 and 4`);
   } else if (erase) {
     const all = [a, b, c].map(({ id }) => `'${id}'`).join();
