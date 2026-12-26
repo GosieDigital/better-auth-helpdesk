@@ -325,7 +325,7 @@ function build(
         });
         return merged;
       },
-      async erase(scope, id, ticketIds) {
+      async erase(scope, id, ticketIds, mergedIds) {
         const where = scopeWhere(scope);
         const count = await db.updateMany({
           model: MODELS.contact,
@@ -334,23 +334,25 @@ function build(
         });
         if (count === 0) return null;
         // Whoever writes to a ticket locks it. Wait for them, or their message would stay behind.
-        const wait = (rows: Where) =>
-          db.updateMany({
-            model: MODELS.ticket,
-            where: [...where, rows],
-            update: { updatedAt: new Date() },
-          });
-        if (!ticketIds) await wait(is("contactId", id));
-        for (let at = 0; ticketIds && at < ticketIds.length; at += BATCH) {
-          await wait(isIn("id", ticketIds.slice(at, at + BATCH)));
-        }
+        const wait = async (field: string, values: readonly string[]) => {
+          for (let at = 0; at < values.length; at += BATCH) {
+            await db.updateMany({
+              model: MODELS.ticket,
+              where: [...where, isIn(field, values.slice(at, at + BATCH))],
+              update: { updatedAt: new Date() },
+            });
+          }
+        };
+        // By contact, nobody has to know the tickets, but on MySQL others may wait, too.
+        if (!ticketIds || mergedIds) await wait("contactId", [id, ...(mergedIds ?? [])]);
+        else await wait("id", ticketIds);
         // The first read, now that everything is locked.
         const merged = await allIds(MODELS.contact, [...where, is("mergedIntoId", id)]);
         const known = new Set(ticketIds);
         // 0.0.2 leaves tickets and tokens with a merged contact.
         for (const contactId of ticketIds ? [...merged, id] : [id]) {
           const tickets = await allIds(MODELS.ticket, [...where, is("contactId", contactId)]);
-          if (ticketIds && tickets.some((ticket) => !known.has(ticket))) return -1;
+          if (ticketIds && !mergedIds && tickets.some((ticket) => !known.has(ticket))) return -1;
           await removeAll(scope, MODELS.accessToken, is("contactId", contactId));
           await removeAll(scope, MODELS.ticket, is("contactId", contactId), async (ids) => {
             await removeAll(scope, MODELS.conversation, isIn("ticketId", ids), (conversations) =>

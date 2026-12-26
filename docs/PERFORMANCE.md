@@ -131,6 +131,17 @@ at this size.
 Merging 75 tickets made others wait up to 14 ms there, anonymizing and deleting an idle user not at all. **With 500 tickets,**
 one of about 2,000 requests waited, 91 ms on MySQL 8.0 and 64 ms on 8.4, both with random ids.
 
+**The fifth attempt to erase** locks by contact. It is only needed if somebody files for that contact without pause, which
+nobody did above. Here every erasure went straight to it. One series each, the slowest request of the others in ms:
+
+| Database, ids         | Erasing 20 | 1,000 | 10,000                          | 75 of 150         |
+| --------------------- | ---------- | ----- | ------------------------------- | ----------------- |
+| MySQL 8.4, random     | 168        | 278   | **41,996,** 7 waited, took 40 s | 109, wait ~72 ms  |
+| MySQL 8.4, serial     | 82         | 313   | **6,598,** 2 waited, took 7 s   | 92, wait ~56 ms   |
+| PostgreSQL 16, random | 58         | 283   | 131, nobody waited, took 4 s    | 44, nobody waited |
+
+So with it, large erasures hold others up on MySQL with serial ids, too. `READ COMMITTED` helps against its locks on gaps.
+
 **Compared with 0.0.3,** 100,000 tickets, random ids, "slowest" is the slowest request of others:
 
 | Operation                       | 0.0.3, MySQL 8.4     | Now, MySQL 8.4            | 0.0.3, PostgreSQL               | Now, PostgreSQL |

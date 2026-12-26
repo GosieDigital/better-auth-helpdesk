@@ -130,7 +130,18 @@ test("every read and write of a tenant's rows names the tenant", async () => {
     ids.push(...((await repo.tickets.idsByContact?.(scope, id)) ?? []));
   }
   await repo.contacts.anonymize(scope, third, now);
-  expect(await repo.contacts.erase(scope, third, ids)).toBe(2);
+  // With one ticket that is not in the list: refused, and the caller rolls back. And the last attempt.
+  expect(ids).toHaveLength(3);
+  expect(await repo.contacts.erase(scope, third, ids.slice(1))).toBe(-1);
+  const last = calls.length;
+  expect(await repo.contacts.erase(scope, third, [], [first, second])).toBe(2);
+  // Everything is locked before the first read.
+  const order = calls.slice(last).map(({ method, model }) => `${method} ${model}`);
+  expect(order.slice(0, 3)).toEqual([
+    "updateMany helpdeskContact",
+    "updateMany helpdeskTicket",
+    "findMany helpdeskContact",
+  ]);
 
   const done = new Set(calls.map(({ method, model }) => `${method} ${model}`));
   for (const model of ["Ticket", "Conversation", "Message", "AccessToken", "Contact"]) {

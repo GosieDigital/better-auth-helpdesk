@@ -55,7 +55,7 @@ export interface HelpdeskRepository {
     reassignContact(scope: HelpdeskScope, fromId: string, toId: string): Promise<void>;
     /**
      * The ids of all tickets of a contact. Optional, and only asked if there is a `contacts.hold`:
-     * then `contacts.erase` gets them. Implement the three together, or none.
+     * then `contacts.erase` gets them. Implement them together, with both of its lists, or none.
      */
     idsByContact?(scope: HelpdeskScope, contactId: string): Promise<string[]>;
     /** *System.* Tickets without a number, oldest first. */
@@ -154,8 +154,18 @@ export interface HelpdeskRepository {
      * `ticketIds` are those of the contact and of all merged into it, read before the transaction.
      * Only given if there are `hold` and `idsByContact`. Lock these, then read which tickets there
      * are: return -1 if one is not among them. The caller rolls back and reads again.
+     *
+     * `mergedIds` come with the fifth attempt, after four times -1, and `ticketIds` is empty then.
+     * Lock the contact, then all tickets of it and of these by their contact, and only then read.
+     * Nobody can file for the contact any more, so do not return -1. If you ignore `mergedIds`, you
+     * will return -1 for the first ticket: the erasure fails, and nothing is lost.
      */
-    erase(scope: HelpdeskScope, id: string, ticketIds?: readonly string[]): Promise<number | null>;
+    erase(
+      scope: HelpdeskScope,
+      id: string,
+      ticketIds?: readonly string[],
+      mergedIds?: readonly string[],
+    ): Promise<number | null>;
     findByIdentityKey(scope: HelpdeskScope, identityKey: string): Promise<Contact | null>;
     /**
      * *System.* Every contact with this `userId`, in all scopes. Optional: without it, the contacts

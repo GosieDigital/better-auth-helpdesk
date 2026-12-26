@@ -216,12 +216,15 @@ export function createContactOperations(
       const now = new Date();
       const erase = mode === "erase";
       for (let tries = 1; ; tries++) {
+        const last = tries === 5;
         let late = false;
         let ticketIds: string[] | undefined;
         // Without `hold`, everything is locked and moved by contact, as in 0.0.3.
         if (erase && repository.contacts.hold && repository.tickets.idsByContact) {
           ticketIds = [];
-          for (const { id } of [contact, ...merged]) {
+          // Whoever files without pause is faster than us each time. The last attempt does not look:
+          // once it has the contact nobody can file, and then it locks whatever tickets there are.
+          for (const { id } of last ? [] : [contact, ...merged]) {
             ticketIds.push(...(await repository.tickets.idsByContact(scope, id)));
           }
         }
@@ -234,7 +237,12 @@ export function createContactOperations(
               await tx.tickets.reassignContact(scope, id, contact.id);
             }
             const deleted = erase
-              ? await tx.contacts.erase(scope, contact.id, ticketIds)
+              ? await tx.contacts.erase(
+                  scope,
+                  contact.id,
+                  ticketIds,
+                  last ? merged.map(({ id }) => id) : undefined,
+                )
               : await tx.contacts.anonymize(scope, contact.id, now);
             if (deleted === null) throw new HelpdeskError("CONTACT_NOT_FOUND");
             late = deleted < 0;
@@ -247,7 +255,7 @@ export function createContactOperations(
           });
         } catch (error) {
           // A ticket was filed after we had read which ones there are.
-          if (!late || tries === 5) throw error;
+          if (!late || last) throw error;
         }
       }
     },

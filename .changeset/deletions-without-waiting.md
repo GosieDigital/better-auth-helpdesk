@@ -21,11 +21,11 @@ large tables, and what to do if the migration is interrupted.
   `docs/DATABASE-DESIGN.md` shows how to find and remove it.
 - **A repeated request** with an idempotency key is refused with `HELPDESK_UNAUTHORIZED` if the account is gone by then.
 
-**New: an erasure can answer `CONTACT_CONFLICT` while somebody files tickets for that contact without pause.** It tries five
-times and then deletes nothing. Stop the sender and erase again, see `docs/DATABASE-DESIGN.md`.
+**Filing without pause for a contact does not keep it from being erased.** After four attempts, the plugin locks the contact and
+all its tickets as 0.0.3 did. On MySQL, others may have to wait for that one.
 
-**Custom repositories** keep working. New and optional: `contacts.hold` and `tickets.idsByContact`, with a third argument for
-`contacts.erase`. `forgetUser` is no longer called inside of a transaction.
+**Custom repositories** keep working. New and optional: `contacts.hold` and `tickets.idsByContact`, with a third and a
+fourth argument for `contacts.erase`. `forgetUser` is no longer called inside of a transaction.
 
 **Stop every process with 0.0.2 before you merge or delete contacts,** as before: it still files tickets for a contact that is
 gone. `docs/UPGRADING.md` says how to replace old processes.

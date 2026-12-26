@@ -146,3 +146,13 @@ export async function http(
     json: text && JSON.parse(text),
   };
 }
+
+/**
+ * MySQL ended one of two requests that created the same contact at the same moment. An open issue
+ * since 0.0.3: nothing is stored, and the visitor gets the error. Drizzle wraps it, and its schema has
+ * other names. See https://github.com/GosieDigital/better-auth-helpdesk/issues/9
+ */
+export const createdTwice = (error: { code?: string; sql?: string; cause?: unknown }): boolean =>
+  error.code === "ER_LOCK_DEADLOCK"
+    ? /^insert into `helpdesk(Contact|_contact)`/i.test(error.sql ?? "")
+    : error.cause instanceof Error && createdTwice(error.cause);

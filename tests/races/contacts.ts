@@ -1,5 +1,5 @@
 import type { HelpdeskScope } from "../../src/index.js";
-import { createAuth, repositoryOf, signUp } from "../harness.js";
+import { createAuth, createdTwice, repositoryOf, signUp } from "../harness.js";
 import {
   codeFrom,
   connect,
@@ -20,10 +20,16 @@ const seconds = Number(process.env.RACE_SECONDS ?? 120);
 
 // A into B, B into C, each with a ticket and a token that 0.0.2 left there. The reply is to the
 // ticket of one of them. In a merge, the source is the contact that is locked first or second.
+// "erase-last" is the fifth attempt, after four that have missed a ticket. "two" are two visitors:
+// thousands of orders, so the erasure stops only at its locks, its first read and its commit there.
 const CASES = [
   ...["a", "b", "c"].flatMap((at) => [`erase reply ${at}`, `anonymize reply ${at}`]),
   "erase file c",
   "anonymize file c",
+  ...[
+    ...["reply a", "reply b", "reply c", "file c", "two c"],
+    ...["token c", "address c", "merge c", "erase c"],
+  ].map((write) => `erase-last ${write}`),
   ...["first", "second"].flatMap((at) => [
     `merge file ${at}`,
     `merge file-target ${at}`,
@@ -31,6 +37,15 @@ const CASES = [
     `merge file-with-earlier ${at}`,
   ]),
 ];
+
+/** What the other one is told if the contact is gone already. */
+const TOO_LATE: Record<string, string[]> = {
+  reply: ["CONVERSATION_NOT_FOUND"],
+  token: ["CONTACT_NOT_FOUND", "TICKET_NOT_FOUND"],
+  address: ["CONTACT_CONFLICT"],
+  merge: ["CONTACT_CONFLICT"],
+  erase: ["CONTACT_NOT_FOUND"],
+};
 
 const server = await connect(kind);
 const { query } = server;
@@ -48,13 +63,38 @@ const writer = await gatedAuth(plain, options, overrides, (adapter) =>
     method === "begin" ? "write" : method === "commit" ? "commit" : null,
   ),
 );
+const second = await gatedAuth(plain, options, overrides, (adapter) =>
+  gated(adapter, schedule, "second", (method) =>
+    method === "begin" ? "write" : method === "commit" ? "commit" : null,
+  ),
+);
+const step = (method: string, model: string, inside: boolean) => {
+  if (method === "commit") return "commit";
+  if (method === "begin" || model === "Outbox") return null;
+  // Outside of the transaction only the list of tickets matters.
+  return inside || model === "Ticket" ? `${method} ${model}` : null;
+};
 const deleter = await gatedAuth(plain, options, overrides, (adapter) =>
-  gated(adapter, schedule, "deletion", (method, model, inside) => {
-    if (method === "commit") return "commit";
-    if (method === "begin" || model === "Outbox") return null;
-    // Outside of the transaction only the list of tickets matters.
-    return inside || model === "Ticket" ? `${method} ${model}` : null;
-  }),
+  gated(adapter, schedule, "deletion", step),
+);
+// Never knows a ticket, so four attempts fail, before anybody else moves. Then it stops at each step.
+let attempts = 0;
+let brief = false;
+let reads = 0;
+const last = await gatedAuth(
+  plain,
+  options,
+  overrides,
+  (adapter) =>
+    gated(adapter, schedule, "deletion", (method, model, inside) => {
+      if (method === "begin" && ++attempts === 5) return "the last attempt";
+      if (attempts < 5) return null;
+      if (method.startsWith("find")) reads++;
+      const first = method.startsWith("find") && reads === 1;
+      const stop = !brief || method === "commit" || reads === 0 || first;
+      return stop ? step(method, model, inside) : null;
+    }),
+  (own) => ({ ...own, tickets: { ...own.tickets, idsByContact: async () => [] } }),
 );
 const { headers } = await signUp(plain);
 
@@ -91,6 +131,7 @@ const count = async (sql: string) => Number((await query(sql))[0]?.c);
 async function run(name: string, choice: number[]): Promise<Outcome> {
   const [operation, write = "", at = ""] = name.split(" ");
   const [a, b, c] = [await contact(), await contact(), await contact()];
+  const erase = operation?.startsWith("erase");
   let work: () => Promise<unknown>;
   let remove: () => Promise<unknown>;
   let target = c;
@@ -123,21 +164,50 @@ async function run(name: string, choice: number[]): Promise<Outcome> {
       const expiresAt = new Date(Date.now() + 1e7);
       await store.accessTokens.create(scope, { tokenHash, ticketId, contactId, expiresAt });
     }
-    work = write === "reply" ? await reply(tickets[at] ?? "") : () => file(c, writer.api);
-    const mode = operation as "erase" | "anonymize";
-    remove = () => deleter.api.deleteHelpdeskContact({ body: { contactId: c.id, mode }, headers });
+    const { api: other } = writer;
+    const newcomer = write === "merge" ? await contact() : a;
+    const ticketId = tickets[at] ?? "";
+    const others: Record<string, () => Promise<unknown>> = {
+      reply: await reply(ticketId),
+      token: () => other.issueHelpdeskAccessToken({ body: { ticketId } }),
+      address: () =>
+        other.updateHelpdeskContact({
+          body: { contactId: c.id, email: `new-${c.email}` },
+          headers,
+        }),
+      merge: () => merge(newcomer, c, other),
+      erase: () =>
+        other.deleteHelpdeskContact({ body: { contactId: c.id, mode: "erase" }, headers }),
+    };
+    work = others[write] ?? (() => file(c, other));
+    const mode = erase ? "erase" : "anonymize";
+    const { api } = operation === "erase-last" ? last : deleter;
+    attempts = 0;
+    reads = 0;
+    brief = write === "two";
+    remove = () => api.deleteHelpdeskContact({ body: { contactId: c.id, mode }, headers });
   }
 
-  const out = { writer: "", deletion: "" };
+  const out = { writer: "", second: "", deletion: "" };
   const told = (who: keyof typeof out, request: () => Promise<unknown>) => async () => {
-    out[who] = await request().then(() => "ok", codeFrom);
+    out[who] = await request().then(
+      () => "ok",
+      (error) => (createdTwice(error) ? "contact created twice" : codeFrom(error)),
+    );
   };
   const widths = await schedule.run(
-    { writer: told("writer", work), deletion: told("deletion", remove) },
+    {
+      writer: told("writer", work),
+      ...(write === "two" && { second: told("second", () => file(c, second.api)) }),
+      deletion: told("deletion", remove),
+    },
     choice,
   );
 
   const wrong: string[] = [];
+  // Somebody has merged another contact into it, and the hook was not asked about that one.
+  // Everything stays then, also what 0.0.2 left with merged contacts.
+  const refused = write === "merge" && out.deletion === "CONTACT_CONFLICT" && out.writer === "ok";
   const orphans = async (what: string, sql: string) => {
     if ((await count(`SELECT COUNT(*) AS c FROM ${sql}`)) > 0) wrong.push(what);
   };
@@ -145,7 +215,7 @@ async function run(name: string, choice: number[]): Promise<Outcome> {
     "a ticket without a contact",
     "`helpdeskTicket` t LEFT JOIN `helpdeskContact` x ON x.id = t.`contactId` WHERE x.id IS NULL",
   );
-  if (operation !== "anonymize") {
+  if (operation !== "anonymize" && !refused) {
     await orphans(
       "a ticket with a merged contact",
       "`helpdeskTicket` t JOIN `helpdeskContact` x ON x.id = t.`contactId` WHERE x.`mergedIntoId` IS NOT NULL",
@@ -156,17 +226,46 @@ async function run(name: string, choice: number[]): Promise<Outcome> {
     "`helpdeskConversation` t LEFT JOIN `helpdeskTicket` x ON x.id = t.`ticketId` WHERE x.id IS NULL",
   );
   await orphans(
+    "a ticket without a message",
+    "`helpdeskTicket` t LEFT JOIN `helpdeskConversation` x ON x.`ticketId` = t.id LEFT JOIN `helpdeskMessage` m ON m.`conversationId` = x.id WHERE m.id IS NULL",
+  );
+  await orphans(
     "a message without its conversation",
     "`helpdeskMessage` t LEFT JOIN `helpdeskConversation` x ON x.id = t.`conversationId` WHERE x.id IS NULL",
   );
-  await orphans(
-    "a token that should have ended",
-    "`helpdeskAccessToken` t LEFT JOIN `helpdeskContact` x ON x.id = t.`contactId` LEFT JOIN `helpdeskTicket` k ON k.id = t.`ticketId` WHERE x.id IS NULL OR k.id IS NULL OR x.`mergedIntoId` IS NOT NULL OR x.`deletedAt` IS NOT NULL",
-  );
-  if (operation === "erase") {
+  if (!refused) {
+    await orphans(
+      "a token that should have ended",
+      "`helpdeskAccessToken` t LEFT JOIN `helpdeskContact` x ON x.id = t.`contactId` LEFT JOIN `helpdeskTicket` k ON k.id = t.`ticketId` WHERE x.id IS NULL OR k.id IS NULL OR x.`mergedIntoId` IS NOT NULL OR x.`deletedAt` IS NOT NULL",
+    );
+  }
+  if (refused) {
+    const found = await count("SELECT COUNT(*) AS c FROM `helpdeskTicket`");
+    const tokens = await count("SELECT COUNT(*) AS c FROM `helpdeskAccessToken`");
+    if (found !== 3 || tokens !== 2)
+      wrong.push(`${found} tickets and ${tokens} tokens, not 3 and 2`);
+  } else if (erase) {
     const all = [a, b, c].map(({ id }) => `'${id}'`).join();
     await orphans("a contact that was erased", `\`helpdeskContact\` WHERE id IN (${all})`);
+    // What was accepted before the erasure went with it, and what was accepted after it stays.
+    const { trace } = schedule;
+    const end = trace.lastIndexOf("deletion:commit");
+    const kept = (["writer", "second"] as const).filter(
+      (who) =>
+        ["file", "two"].includes(write) &&
+        out[who] === "ok" &&
+        trace.lastIndexOf(`${who}:commit`) > end,
+    ).length;
+    const found = await count("SELECT COUNT(*) AS c FROM `helpdeskTicket`");
+    if (found !== kept) wrong.push(`${found} tickets, not ${kept}`);
   }
+  // MySQL may end one of two visitors who create the contact again. 0.0.3 does the same.
+  const accepted = ["", "ok", ...(TOO_LATE[write] ?? [])];
+  if (write === "two") accepted.push("contact created twice");
+  for (const who of ["writer", "second"] as const) {
+    if (erase && !accepted.includes(out[who])) wrong.push(`${who}: ${out[who]}`);
+  }
+  if (operation === "erase-last" && attempts < 5) wrong.push(`only ${attempts} attempts`);
   if (operation === "merge") {
     const { trace } = schedule;
     const before = trace.indexOf("writer:commit") < trace.indexOf("deletion:commit");
@@ -175,7 +274,9 @@ async function run(name: string, choice: number[]): Promise<Outcome> {
     const expected = write === "reply" ? 1 : write === "file-target" || before ? 2 : 1;
     if (out.writer === "ok" && found !== expected) wrong.push(`${found} tickets, not ${expected}`);
   }
-  if (out.deletion !== "ok") wrong.push(`the deletion failed: ${out.deletion}`);
+  const gone = write === "erase" && out.writer === "ok" && out.deletion === "CONTACT_NOT_FOUND";
+  if (out.deletion !== "ok" && !refused && !gone)
+    wrong.push(`the deletion failed: ${out.deletion}`);
 
   for (const table of ["AccessToken", "Message", "Conversation", "Ticket", "Outbox", "Contact"]) {
     await query(`DELETE FROM \`helpdesk${table}\``);
@@ -184,7 +285,7 @@ async function run(name: string, choice: number[]): Promise<Outcome> {
     widths,
     wrong,
     trace: schedule.trace.join(", "),
-    result: `${out.writer} / ${out.deletion}`,
+    result: [out.writer, ...(out.second ? [out.second] : []), out.deletion].join(" / "),
   };
 }
 

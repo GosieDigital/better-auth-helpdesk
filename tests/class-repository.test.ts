@@ -3,8 +3,12 @@ import { createAuth, repositoryOf, signUp } from "./harness.js";
 
 // Without `hold`, this is our own repository with parts missing, and shows how it is called. It is
 // no model for MySQL: a repository without it must write by contact, as legacy-repository.ts does.
-for (const hold of [true, false]) {
-  test(`merges and erases with a repository whose methods use this, hold: ${hold}`, async () => {
+for (const [hold, last] of [
+  [true, false],
+  [true, true],
+  [false, false],
+]) {
+  test(`merges and erases with a repository whose methods use this, hold: ${hold}, last attempt: ${last}`, async () => {
     const options = { agents: { resolveRoles: () => "admin" as const } };
     const { Database } = await import("bun:sqlite");
     const database = new Database(":memory:");
@@ -26,7 +30,18 @@ for (const hold of [true, false]) {
       tickets: bound(it.tickets),
       transaction: (work) => it.transaction((tx) => work(wrap(tx as typeof own))),
     });
-    const auth = await createAuth({ ...options, repository: wrap(own) }, { database });
+    const repository = wrap(own);
+    let looks = 0;
+    const { idsByContact } = repository.tickets;
+    if (idsByContact) {
+      repository.tickets.idsByContact = async function (...input) {
+        looks++;
+        const ids = await idsByContact.apply(this, input);
+        // As if each ticket had been filed right after we looked.
+        return last ? [] : ids;
+      };
+    }
+    const auth = await createAuth({ ...options, repository }, { database });
     const { headers } = await signUp(auth);
     const create = async (email: string) =>
       (await auth.api.createHelpdeskContact({ body: { email }, headers })).contact.id;
@@ -41,5 +56,7 @@ for (const hold of [true, false]) {
     const body = { contactId: targetId, mode: "erase" as const };
     await auth.api.deleteHelpdeskContact({ body, headers });
     await expect(auth.api.getHelpdeskTicket({ query, headers })).rejects.toThrow();
+    // For the contact and the merged one, in each attempt but the last.
+    expect(looks).toBe(!hold ? 0 : last ? 8 : 2);
   });
 }

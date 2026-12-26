@@ -44,13 +44,16 @@ contract tests do.
   contacts of an account whose address changes get the new one later, with the next ticket or token.
 - When an account's address changes, `contacts.lock`, `accessTokens.deleteByContact`, `contacts.update` and once more
   `accessTokens.deleteByContact` run in one transaction, in this order.
-- **New and optional, all three or none:** `contacts.hold`, `tickets.idsByContact`, and `ticketIds` as the third argument of
-  `contacts.erase`. They let MySQL delete and merge without locking gaps between rows.
+- **New and optional, all or none:** `contacts.hold`, `tickets.idsByContact`, and `ticketIds` and `mergedIds` as the third and
+  fourth argument of `contacts.erase`. They let MySQL delete and merge without locking gaps between rows.
   - **`hold(scope, id, guard)`** locks a contact as `lock` does, under the same conditions, until the transaction ends. It
     returns whether it did, and **must not read:** on MySQL, the first read of a transaction decides what it sees.
   - **`hold` is the switch.** Without it, merging and erasing call your methods as in 0.0.3, and `idsByContact` is not asked.
   - With `hold` and `idsByContact`, an erasure no longer moves the tickets of merged contacts before. `erase` gets the
     ids of all of them, and has to delete these tickets too. If you find one that is not in the list, return -1.
+  - **After four times -1, `erase` gets an empty `ticketIds` and the ids of the merged contacts as `mergedIds`.** Lock the
+    contact, then all tickets of it and of these by their contact, before you read anything, and do not return -1. If you
+    ignore `mergedIds`, the erasure ends with `CONTACT_CONFLICT` instead, and nothing is lost.
   - `lock` has not changed.
 - **`forgetUser` is no longer called inside of `transaction`,** so that each of its steps sees what is committed by then. If
   yours has to be all or nothing, open a transaction in it. It must also repeat what lost a deadlock, for example against
