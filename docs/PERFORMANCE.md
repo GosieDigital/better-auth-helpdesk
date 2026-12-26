@@ -132,7 +132,8 @@ Merging 75 tickets made others wait up to 14 ms there, anonymizing and deleting 
 one of about 2,000 requests waited, 91 ms on MySQL 8.0 and 64 ms on 8.4, both with random ids.
 
 **The fifth attempt to erase** locks by contact. It is only needed if somebody files for that contact without pause, which
-nobody did above. Here every erasure went straight to it. One series each, the slowest request of the others in ms:
+nobody did above. For this measurement, we changed a copy of the code so that every
+erasure went straight to it. One series each, the slowest request of the others in ms:
 
 | Database, ids         | Erasing 20 | 1,000 | 10,000                          | 75 of 150         |
 | --------------------- | ---------- | ----- | ------------------------------- | ----------------- |

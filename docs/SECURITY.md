@@ -133,7 +133,7 @@ database has no foreign keys. [How to find and remove it.](DATABASE-DESIGN.md#id
   `erase` removes it.
 - **An erasure can answer `CONTACT_CONFLICT`,** and has then deleted nothing. Somebody has merged another
   contact into it meanwhile, which `beforeContactDelete` has not seen. Try again. Filing tickets without pause does not
-  make it fail. On MySQL, it can make the erasure hold others up, see [DATABASE-DESIGN.md](DATABASE-DESIGN.md#two-rules-for-whoever-changes-this).
+  cause this answer. On MySQL, it can make the erasure hold others up, see [DATABASE-DESIGN.md](DATABASE-DESIGN.md#two-rules-for-whoever-changes-this).
 - Both need real transactions and refuse with `TRANSACTIONS_REQUIRED` otherwise.
 - The user account is Better Auth's. Deleting it does not delete the contact, only the reference. Do both, contact first.
 - An export has what the helpdesk knows about the contact, a page of tickets at a time. Agents' ids are left out. Their

@@ -87,7 +87,10 @@ const last = await gatedAuth(
   overrides,
   (adapter) =>
     gated(adapter, schedule, "deletion", (method, model, inside) => {
-      if (method === "begin" && ++attempts === 5) return "the last attempt";
+      if (method === "begin") {
+        reads = 0;
+        if (++attempts === 5) return "the last attempt";
+      }
       if (attempts < 5) return null;
       if (method.startsWith("find")) reads++;
       const first = method.startsWith("find") && reads === 1;
@@ -135,6 +138,7 @@ async function run(name: string, choice: number[]): Promise<Outcome> {
   let work: () => Promise<unknown>;
   let remove: () => Promise<unknown>;
   let target = c;
+  const people = [a, b, c];
   if (operation === "merge") {
     const [low, high] = a.id < b.id ? [a, b] : [b, a];
     const [source, other] = at === "first" ? [low, high] : [high, low];
@@ -166,6 +170,7 @@ async function run(name: string, choice: number[]): Promise<Outcome> {
     }
     const { api: other } = writer;
     const newcomer = write === "merge" ? await contact() : a;
+    if (write === "merge") people.push(newcomer);
     const ticketId = tickets[at] ?? "";
     const others: Record<string, () => Promise<unknown>> = {
       reply: await reply(ticketId),
@@ -207,13 +212,27 @@ async function run(name: string, choice: number[]): Promise<Outcome> {
   const wrong: string[] = [];
   // Somebody has merged another contact into it, and the hook was not asked about that one.
   // Everything stays then, also what 0.0.2 left with merged contacts.
-  const refused = write === "merge" && out.deletion === "CONTACT_CONFLICT" && out.writer === "ok";
+  const { trace } = schedule;
+  const committed = (who: string) => trace.includes(`${who}:commit`);
+  const refused =
+    write === "merge" &&
+    out.deletion === "CONTACT_CONFLICT" &&
+    out.writer === "ok" &&
+    committed("writer") &&
+    !committed("deletion");
+  // Of a merge or a second erasure and this one, one happens and the other one is told.
+  const both = Number(out.writer === "ok") + Number(out.deletion === "ok");
+  if (erase && ["merge", "erase"].includes(write) && both !== 1) wrong.push(`${both} succeeded`);
   const orphans = async (what: string, sql: string) => {
     if ((await count(`SELECT COUNT(*) AS c FROM ${sql}`)) > 0) wrong.push(what);
   };
   await orphans(
     "a ticket without a contact",
     "`helpdeskTicket` t LEFT JOIN `helpdeskContact` x ON x.id = t.`contactId` WHERE x.id IS NULL",
+  );
+  await orphans(
+    "a contact merged into nobody",
+    "`helpdeskContact` t LEFT JOIN `helpdeskContact` x ON x.id = t.`mergedIntoId` WHERE t.`mergedIntoId` IS NOT NULL AND x.id IS NULL",
   );
   if (operation !== "anonymize" && !refused) {
     await orphans(
@@ -242,13 +261,22 @@ async function run(name: string, choice: number[]): Promise<Outcome> {
   if (refused) {
     const found = await count("SELECT COUNT(*) AS c FROM `helpdeskTicket`");
     const tokens = await count("SELECT COUNT(*) AS c FROM `helpdeskAccessToken`");
-    if (found !== 3 || tokens !== 3)
-      wrong.push(`${found} tickets and ${tokens} tokens, not 3 each`);
+    const contacts = await count(
+      `SELECT COUNT(*) AS c FROM \`helpdeskContact\` WHERE \`deletedAt\` IS NULL AND id IN (${people.map(({ id }) => `'${id}'`).join()})`,
+    );
+    if (found !== 3 || tokens !== 3 || contacts !== 4)
+      wrong.push(`${found} tickets, ${tokens} tokens and ${contacts} contacts, not 3, 3 and 4`);
   } else if (erase) {
     const all = [a, b, c].map(({ id }) => `'${id}'`).join();
     await orphans("a contact that was erased", `\`helpdeskContact\` WHERE id IN (${all})`);
+    const [, , , newcomer] = people;
+    if (newcomer) {
+      const left = await count(
+        `SELECT COUNT(*) AS c FROM \`helpdeskContact\` WHERE id = '${newcomer.id}' AND \`mergedIntoId\` IS NULL`,
+      );
+      if (left !== 1) wrong.push("a contact that nobody was asked about is gone");
+    }
     // What was accepted before the erasure went with it, and what was accepted after it stays.
-    const { trace } = schedule;
     const end = trace.lastIndexOf("deletion:commit");
     const kept = (["writer", "second"] as const).filter(
       (who) =>
@@ -260,14 +288,21 @@ async function run(name: string, choice: number[]): Promise<Outcome> {
     if (found !== kept) wrong.push(`${found} tickets, not ${kept}`);
   }
   // MySQL may end one of two visitors who create the contact again. 0.0.3 does the same.
-  const accepted = ["", "ok", ...(TOO_LATE[write] ?? [])];
+  const accepted = ["", "ok"];
+  // Whoever began to write before the deletion had the contact must succeed. After a lost deadlock,
+  // they begin once more.
+  const began = trace.indexOf("writer:write");
+  const late =
+    began < 0 ||
+    began > trace.indexOf("deletion:updateMany Contact") ||
+    began !== trace.lastIndexOf("writer:write");
+  if (erase && late) accepted.push(...(TOO_LATE[write] ?? []));
   if (write === "two") accepted.push("contact created twice");
   for (const who of ["writer", "second"] as const) {
-    if (erase && !accepted.includes(out[who])) wrong.push(`${who}: ${out[who]}`);
+    if (!accepted.includes(out[who])) wrong.push(`${who}: ${out[who]}`);
   }
   if (operation === "erase-last" && attempts < 5) wrong.push(`only ${attempts} attempts`);
   if (operation === "merge") {
-    const { trace } = schedule;
     const before = trace.indexOf("writer:commit") < trace.indexOf("deletion:commit");
     const found = (await ticketsOf(target)).length;
     // Filed for the source after the merge: a visitor becomes a new contact, not the target.
