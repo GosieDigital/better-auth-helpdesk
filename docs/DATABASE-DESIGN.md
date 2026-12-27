@@ -132,15 +132,17 @@ erasure has this order, in one attempt:
 4. Delete the tickets from the list, with everything in them, by id.
 5. Lock the late tickets by id, which waits for whoever is writing to one of them. Then change `createdAt` of their conversations, delete their
    messages, tokens and conversations, and them.
-6. Delete the contact, and those merged into it. Look whether a ticket is left: then everything is taken back, and the answer is
-   `CONTACT_CONFLICT`.
+6. Delete the contact, and those merged into it. Look whether a ticket is left, which only happens with a repository of
+   your own: then everything is taken back, and the answer is `CONTACT_CONFLICT`.
 
 - **Why the conversations are changed first.** What somebody wrote to a late ticket between steps 3 and 5 is not in the snapshot that
   MySQL took in step 3, and no plain read shows it. An `UPDATE` finds it, and a row that a transaction has changed is one that it can read.
   `messages` are then deleted by their conversation without looking for them.
 - **Why the late ones come last.** Finding rows by ticket or by conversation locks the gaps next to them on MySQL. Right before the commit, that is short.
-- **Step 5 is the only lock that is out of order.** Whoever has locked a late ticket and wants a known one, as `forgetUser` can, ends in a
+- **Step 5 locks tickets out of order.** Whoever has locked a late ticket and wants a known one, as `forgetUser` can, ends in a
   deadlock with the erasure. The database ends one of the two, everything of that one is taken back, and it runs again, up to five times.
+  If you have added foreign keys on MySQL, a visitor's reply to a known ticket can cause one, too: it has the ticket, and the key wants
+  the contact. An erasure that runs again takes as long again, and whatever was filed in between is late.
 - What had been accepted when the contact was locked is erased as a whole. A visitor who comes later finds no contact, becomes a
   new one, and keeps everything. An agent is told `CONTACT_NOT_FOUND`.
 - It can still end with an error of the database, like every write: a lock that took longer than
@@ -165,8 +167,8 @@ erasure has this order, in one attempt:
   MySQL suite and `test:races` pass with it on 8.4. Otherwise
   erase such contacts when little is going on. A buffer pool that holds your data makes it several times shorter.
 - **Anybody, for a moment, while a contact is erased for whom somebody files without pause,** on MySQL with its default isolation.
-  Late tickets lock gaps, right before the commit. That needs somebody to file in the few milliseconds before the lock on the contact, so there
-  are few of them. If very many were late, it would take longer.
+  Late tickets lock gaps, right before the commit. These are the ones that were filed while the plugin looked for the others or waited for the contact, or
+  before it ran again after a deadlock. Usually these are few. The more there are, the longer it takes.
 - **Anybody, for a short time, if the tables have only a few hundred rows** and the database is MySQL. If 100 ids are a
   large part of a table, MySQL reads and locks all of it. The longest wait was about 75 ms.
 - **`purgeHelpdeskOrganization`** deletes by tenant and still locks gaps.

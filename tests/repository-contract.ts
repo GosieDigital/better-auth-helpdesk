@@ -10,7 +10,14 @@ const LONG_AGO = new Date("2020-01-01T00:00:00.000Z");
 export function repositoryContract(
   name: string,
   create: () => Promise<HelpdeskRepository>,
-  { uniqueConstraints = true }: { uniqueConstraints?: boolean } = {},
+  {
+    uniqueConstraints = true,
+    late = "either",
+  }: {
+    uniqueConstraints?: boolean;
+    /** What `contacts.erase` does with a ticket that is not in its list. Both are correct. */
+    late?: "deleted" | "refused" | "either";
+  } = {},
 ) {
   describe(`repository contract: ${name}`, () => {
     let repo: HelpdeskRepository;
@@ -606,11 +613,15 @@ export function repositoryContract(
           const [merged = "", own = ""] = tickets.map(({ id }) => id);
           const list = { both: ids, contact: [own], merged: [merged], none: [] }[told];
           // A rollback takes all of it back, whatever was known.
+          let answer = 0;
           const attempt = repo.transaction(async (tx) => {
-            expect(await tx.contacts.erase(scope, contact.id, list)).toBe(1);
+            answer = (await tx.contacts.erase(scope, contact.id, list)) ?? 0;
             throw new Error("rolled back");
           });
           await expect(attempt).rejects.toThrow("rolled back");
+          if (told === "both") expect(answer).toBe(1);
+          else
+            expect(late === "either" ? [1, -1] : [late === "deleted" ? 1 : -1]).toContain(answer);
           for (const [k, { id }] of tickets.entries()) {
             expect(await repo.tickets.findById(scope, id)).toEqual(tickets[k] ?? null);
             const { conversation, message } = threads[k] ?? {};
@@ -624,7 +635,9 @@ export function repositoryContract(
             );
             expect(await repo.accessTokens.findByHash(tokens[k] ?? "")).not.toBeNull();
           }
-          expect(await repo.transaction((tx) => tx.contacts.erase(scope, contact.id, list))).toBe(
+          // Whoever refuses is asked again, with a new list.
+          const next = answer === -1 ? ids : list;
+          expect(await repo.transaction((tx) => tx.contacts.erase(scope, contact.id, next))).toBe(
             1,
           );
           for (const { id } of [old, contact]) {

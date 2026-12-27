@@ -20,7 +20,7 @@ const seconds = Number(process.env.RACE_SECONDS ?? 120);
 
 // A into B, B into C, each with a ticket and a token that 0.0.2 left there. The reply is to the
 // ticket of one of them. In a merge, the source is the contact that is locked first or second.
-// "erase-late" knows none of the tickets, as if all had been filed right after it had looked. "own" is the contact's
+// "answer" is a reply of the contact itself. "erase-late" knows none of the tickets, as if all had been filed right after it had looked. "own" is the contact's
 // account, which gets another address. "merge" merges somebody into the contact, "away" merges the
 // contact into somebody. "erase-mixed" knows every ticket but the one that somebody writes to, and
 // "forget" deletes an agent to whom that one and a known one are assigned. "two" are two visitors,
@@ -31,10 +31,10 @@ const CASES = [
   "erase file c",
   "anonymize file c",
   ...[
-    ...["reply a", "reply b", "reply c", "conversation c", "file c", "two c"],
+    ...["reply a", "reply b", "reply c", "answer c", "conversation c", "file c", "two c"],
     ...["token c", "address c", "own c", "merge c", "away c", "erase c", "many c"],
   ].map((write) => `erase-late ${write}`),
-  ...["reply a", "reply c", "conversation c", "forget a", "forget c"].map(
+  ...["reply a", "reply c", "answer c", "conversation c", "forget a", "forget c"].map(
     (write) => `erase-mixed ${write}`,
   ),
   ...["first", "second"].flatMap((at) => [
@@ -48,6 +48,7 @@ const CASES = [
 /** What the other one is told if the contact is gone already. */
 const TOO_LATE: Record<string, string[]> = {
   reply: ["CONVERSATION_NOT_FOUND"],
+  answer: ["CONVERSATION_NOT_FOUND", "HELPDESK_UNAUTHORIZED"],
   conversation: ["TICKET_NOT_FOUND"],
   token: ["CONTACT_NOT_FOUND", "TICKET_NOT_FOUND"],
   address: ["CONTACT_CONFLICT"],
@@ -72,6 +73,7 @@ if (process.env.RACE_KEYS && kind === "mysql") {
     ["Conversation", "ticketId", "Ticket"],
     ["Conversation", "contactId", "Contact"],
     ["Message", "conversationId", "Conversation"],
+    ["Message", "authorContactId", "Contact"],
     ["AccessToken", "ticketId", "Ticket"],
     ["AccessToken", "contactId", "Contact"],
   ]) {
@@ -287,7 +289,21 @@ async function run(name: string, choice: number[]): Promise<Outcome> {
       userId = String((await internalAdapter.createUser(user as never, undefined as never)).id);
       await query(`UPDATE \`helpdeskContact\` SET \`userId\` = '${userId}' WHERE id = '${c.id}'`);
     }
+    let answer = (): Promise<unknown> => Promise.resolve();
+    if (write === "answer") {
+      // The contact writes, so that the message names it, and a foreign key looks for it.
+      const { accessToken } = await plain.api.issueHelpdeskAccessToken({ body: { ticketId } });
+      const [conversation] = await query(
+        `SELECT id FROM \`helpdeskConversation\` WHERE \`ticketId\` = '${ticketId}'`,
+      );
+      answer = () =>
+        other.sendHelpdeskCustomerMessage({
+          body: { conversationId: String(conversation?.id), body: "Late" },
+          headers: new Headers({ "x-helpdesk-token": accessToken }),
+        });
+    }
     const others: Record<string, () => Promise<unknown>> = {
+      answer: () => answer(),
       reply: await reply(ticketId),
       conversation: () =>
         other.createHelpdeskConversation({ body: { ticketId, channel: "late" }, headers }),

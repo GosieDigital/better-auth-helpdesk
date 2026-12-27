@@ -25,7 +25,9 @@ large tables, and what to do if the migration is interrupted.
 plugin has looked are deleted last. On MySQL, others may have to wait for a moment then.
 
 **Custom repositories** keep working. New and optional: `contacts.hold` and `tickets.idsByContact`, with a third
-argument for `contacts.erase`. If a ticket is still there after your `erase`, the deletion is rolled back and answers `CONTACT_CONFLICT`. `forgetUser` is no longer called inside of a transaction.
+argument for `contacts.erase`. If the plugin finds a ticket after your `erase`, it rolls the deletion back and answers `CONTACT_CONFLICT`. `forgetUser` is no longer called inside of a transaction.
+
+**Only deadlocks are repeated.** An error whose message happened to contain the code of one, such as an id 40001, was repeated, too.
 
 **Stop every process with 0.0.2 before you merge or delete contacts,** as before: it still files tickets for a contact that is
 gone. `docs/UPGRADING.md` says how to replace old processes.

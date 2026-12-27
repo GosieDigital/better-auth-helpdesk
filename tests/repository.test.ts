@@ -3,7 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { betterAuth, type DBAdapter } from "better-auth";
 import { memoryAdapter } from "better-auth/adapters/memory";
 import { getMigrations } from "better-auth/db/migration";
-import { type HelpdeskScope, helpdesk } from "../src/index.js";
+import { type HelpdeskRepository, type HelpdeskScope, helpdesk } from "../src/index.js";
 import { helpdeskSchema } from "../src/plugin/schema.js";
 import { createBetterAuthRepository } from "../src/repositories/better-auth.js";
 import { deletedUsersTest } from "./deleted-users.js";
@@ -31,7 +31,7 @@ deletedUsersTest("SQLite", users, {
 });
 
 // Serial ids exercise the id conversion that foreign keys and cursors depend on.
-repositoryContract("SQLite with serial ids", async () => {
+const withSerialIds = async () => {
   // The plugin refuses this combination because of id reuse, so use only its tables.
   const auth = betterAuth({
     baseURL: BASE_URL,
@@ -41,6 +41,27 @@ repositoryContract("SQLite with serial ids", async () => {
   });
   await (await getMigrations(auth.options)).runMigrations();
   return createBetterAuthRepository((await auth.$context).adapter as unknown as DBAdapter);
+};
+repositoryContract("SQLite with serial ids", withSerialIds, { late: "deleted" });
+
+/** The other correct answer to a ticket that is not in the list: refuse. */
+const refusing = (own: HelpdeskRepository): HelpdeskRepository => ({
+  ...own,
+  transaction: (work) => own.transaction((tx) => work(refusing(tx))),
+  contacts: {
+    ...own.contacts,
+    async erase(scope, id, ticketIds) {
+      const { items } = await own.contacts.list(scope, { mergedIntoId: id, limit: 100 });
+      for (const contactId of ticketIds ? [id, ...items.map((item) => item.id)] : []) {
+        const found = (await own.tickets.idsByContact?.(scope, contactId)) ?? [];
+        if (found.some((ticket) => !ticketIds?.includes(ticket))) return -1;
+      }
+      return own.contacts.erase(scope, id, ticketIds);
+    },
+  },
+});
+repositoryContract("one that refuses late tickets", async () => refusing(await withSerialIds()), {
+  late: "refused",
 });
 
 test("every read and write of a tenant's rows names the tenant", async () => {

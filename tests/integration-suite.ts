@@ -35,7 +35,7 @@ export function integrationSuite(
     await repository();
   };
 
-  repositoryContract(name, repository);
+  repositoryContract(name, repository, { late: "deleted" });
 
   describe(`integration: ${name}`, () => {
     const instanceScope = { type: "instance", id: "default" } as const;
@@ -1725,6 +1725,40 @@ export function integrationSuite(
       tickets: new Tickets(own.tickets) as unknown as HelpdeskRepository["tickets"],
     }));
     const own: Wrap = (store) => store;
+    /**
+     * Written by somebody who took the list for the truth: it deletes these tickets, with everything
+     * in them, and never mentions the others. With foreign keys it could not delete the contact then.
+     */
+    const careless = async (): Promise<HelpdeskRepository> => {
+      const adapter = (await instance().$context).adapter as unknown as DBAdapter;
+      const build = (db: DBAdapter): HelpdeskRepository => {
+        const ours = createBetterAuthRepository(db);
+        return {
+          ...ours,
+          transaction: (work) => adapter.transaction((trx) => work(build(trx as DBAdapter))),
+          contacts: {
+            ...ours.contacts,
+            erase(scope, id, ticketIds = []) {
+              let missed = false;
+              const blind = createBetterAuthRepository({
+                ...db,
+                async findMany<T>(input: Parameters<DBAdapter["findMany"]>[0]) {
+                  const rows = await db.findMany<T & { id: string }>(input);
+                  if (input.model !== "helpdeskTicket") return rows;
+                  const known = rows.filter((row) => ticketIds.includes(String(row.id)));
+                  missed ||= known.length < rows.length;
+                  return known;
+                },
+                deleteMany: async (input) =>
+                  missed && input.model === "helpdeskContact" ? 0 : db.deleteMany(input),
+              } as DBAdapter);
+              return blind.contacts.erase(scope, id, ticketIds);
+            },
+          },
+        };
+      };
+      return build(adapter);
+    };
     const customs: [string, Wrap, "ok" | "CONTACT_CONFLICT"][] = [
       ["has every optional method", own, "ok"],
       ["has no `hold`, as one for 0.0.3", own, "ok"],
@@ -1748,14 +1782,7 @@ export function integrationSuite(
       ],
       [
         "leaves behind a ticket it was not told about, and says that it is done",
-        erasesWith((store) => async (scope, id, ticketIds = []) => {
-          const { items } = await store.contacts.list(scope, { mergedIntoId: id, limit: 100 });
-          for (const ticketId of ticketIds) {
-            await store.accessTokens.deleteByTicket(scope, ticketId);
-            await store.tickets.update(scope, ticketId, { status: "closed" });
-          }
-          return items.length;
-        }),
+        own,
         "CONTACT_CONFLICT",
       ],
     ];
@@ -1772,7 +1799,11 @@ export function integrationSuite(
         filed.push(await file(target.id));
         const issued = [token(leftover, source.id), token(filed[1]?.ticket.id ?? "", target.id)];
         for (const one of issued) await store.accessTokens.create(instanceScope, one);
-        const base = kind.includes("0.0.3") ? await legacy() : store;
+        const base = kind.includes("0.0.3")
+          ? await legacy()
+          : kind.includes("leaves behind")
+            ? await careless()
+            : store;
         const theirs = wrap(base);
         const { hold } = theirs.contacts;
         expect(hold === undefined).toBe(kind.includes("0.0.3"));
@@ -1814,10 +1845,33 @@ export function integrationSuite(
         expect([found?.contactId, found?.status]).toEqual([source.id, "open"]);
         // Nothing was in the way but the late ticket. The next one knows it.
         const again = outcome(erasing.api.deleteHelpdeskContact({ body, headers }));
-        expect(await again).toBe(kind.includes("-1") ? "ok" : "CONTACT_CONFLICT");
-        expect(await gone(all())).toHaveLength(kind.includes("-1") ? 0 : 14);
+        expect(await again).toBe("ok");
+        expect(await gone(all())).toEqual([]);
       });
     }
+
+    test("a repository whose transactions cannot say which tickets are left does not erase anything", async () => {
+      const store = await repository();
+      const { contact, file, headers } = await desk();
+      const { id: contactId } = await contact();
+      const { ticket, conversation } = await file(contactId);
+      const erasing = instance({
+        repository: {
+          ...store,
+          transaction: (work) =>
+            store.transaction((tx) => {
+              const { idsByContact: _, ...tickets } = tx.tickets;
+              return work({ ...tx, tickets });
+            }),
+        },
+      });
+      await usable(erasing);
+      const body = { contactId, mode: "erase" } as const;
+      const answer = await outcome(erasing.api.deleteHelpdeskContact({ body, headers }));
+      expect(answer).toContain("tickets.idsByContact");
+      const all = { tickets: [ticket.id], conversations: [conversation.id], contacts: [contactId] };
+      expect(await gone(all)).toHaveLength(4);
+    });
 
     /** An erasure of one known and one late ticket, whose lock of the late one fails so often. */
     async function lateLock(failures: number, failure: () => Error) {
@@ -1890,6 +1944,36 @@ export function integrationSuite(
           left: [],
           events: 1,
         });
+      });
+    }
+
+    // What somebody has written, or an id, is not a code.
+    const lock = Object.assign(new Error("Lock wait timeout exceeded"), {
+      code: "ER_LOCK_WAIT_TIMEOUT",
+    });
+    for (const [what, error] of [
+      ["the id 40001", () => new Error("Failed query: … params: a,40001", { cause: lock })],
+      ["the text 40P01", () => new Error("Failed query: … params: 40P01", { cause: lock })],
+      [
+        "a duplicate 40001",
+        () => Object.assign(new Error("Duplicate entry 'a#40001'"), { code: "ER_DUP_ENTRY" }),
+      ],
+      ["no code, but the text ER_LOCK_DEADLOCK", () => new Error("ER_LOCK_DEADLOCK, they said")],
+    ] as const) {
+      test(`an error with ${what} in its message is not a deadlock, and is not repeated`, async () => {
+        const { runs, left, events } = await lateLock(1, error);
+        expect([runs, left.length, events]).toEqual([1, 7, 0]);
+      });
+    }
+
+    for (const [what, error] of [
+      ["the driver's error", failed("ER_LOCK_DEADLOCK")],
+      ["an error of Prisma without a code", () => new Error('PostgresError { code: "40P01", … }')],
+    ] as const) {
+      test(`a deadlock is recognized in ${what} below another one`, async () => {
+        const wrap = () => new Error("Failed query", { cause: error() });
+        const { answer, runs, left, events } = await lateLock(1, wrap);
+        expect([answer, runs, left, events]).toEqual(["ok", 2, [], 1]);
       });
     }
 

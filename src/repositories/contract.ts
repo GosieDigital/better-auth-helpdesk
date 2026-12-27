@@ -122,7 +122,9 @@ export interface HelpdeskRepository {
      * rows that an update found, count those that matched, not those that changed.
      *
      * Optional. Without it, merging uses `lock`, and merging and erasing find the tickets by their
-     * contact, as in 0.0.3. That is correct, and may make others wait on MySQL.
+     * contact, as in 0.0.3. That may make others wait on MySQL. It is correct there only if
+     * `tickets.reassignContact` and `accessTokens.deleteByContact` write by contact and do not read
+     * first, as in 0.0.3. Those of our own repository read first, so do not take `hold` from it.
      */
     hold?(scope: HelpdeskScope, id: string, guard?: ContactGuard): Promise<boolean>;
     /**
@@ -161,8 +163,9 @@ export interface HelpdeskRepository {
      *   Lock it before you look for its messages. On MySQL, a plain read does not show them.
      * - Return -1. The caller rolls back, and the erasure fails with `CONTACT_CONFLICT`.
      *
-     * Never leave it behind and return a count. The caller looks for tickets that are left and then
-     * fails as well, but it cannot see messages, conversations or tokens without their ticket.
+     * Never leave it behind and return a count. The caller asks this transaction's
+     * `idsByContact` and then fails as well. But it sees no more than the transaction does: nothing
+     * that was committed after a read before the lock on MySQL, and nothing whose ticket is gone.
      */
     erase(scope: HelpdeskScope, id: string, ticketIds?: readonly string[]): Promise<number | null>;
     findByIdentityKey(scope: HelpdeskScope, identityKey: string): Promise<Contact | null>;

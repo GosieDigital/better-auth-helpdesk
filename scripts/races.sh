@@ -19,7 +19,7 @@ fi
 if [ -n "${TEST_MYSQL_URL:-}" ]; then
   bun tests/races/contacts.ts mysql "$ids"
   RACE_KEYS=1 bun tests/races/contacts.ts mysql "$ids" \
-    "erase-late reply c,erase-late conversation c,erase-late file c,erase-late token c,erase-mixed conversation c"
+    "erase-late reply c,erase-late answer c,erase-late conversation c,erase-late file c,erase-late token c,erase-mixed answer c,erase-mixed conversation c"
   for keys in keys no-keys; do bun tests/races/accounts.ts mysql "$ids" "$keys"; done
   bun tests/races/killed.ts mysql
 fi

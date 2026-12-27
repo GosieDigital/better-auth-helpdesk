@@ -236,9 +236,13 @@ export function createContactOperations(
         if (deleted === null) throw new HelpdeskError("CONTACT_NOT_FOUND");
         // Merges only ever add. Nobody has been asked about one that came in meanwhile.
         let complete = deleted === merged.length;
-        // A repository may have missed what was filed after we had looked. Never call that a success.
+        // A repository may have missed what was filed after we had looked. This finds it, unless its
+        // transaction cannot see it either, because it has read before it locked the contact.
         for (const { id } of ticketIds ? [contact, ...merged] : []) {
-          complete &&= !(await tx.tickets.idsByContact?.(scope, id))?.length;
+          const { tickets } = tx;
+          if (!tickets.idsByContact)
+            throw new Error("A transaction needs tickets.idsByContact too");
+          complete &&= (await tickets.idsByContact(scope, id)).length === 0;
         }
         if (!complete) throw new HelpdeskError("CONTACT_CONFLICT");
         for (const { id } of erase ? [] : [contact, ...merged]) {
