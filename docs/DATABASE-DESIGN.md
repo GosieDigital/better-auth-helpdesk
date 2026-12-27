@@ -113,35 +113,47 @@ Both are about MySQL and its default isolation, `REPEATABLE READ`. The code is t
 - **Look first, then write by id.** A write that finds its rows by an index also locks the gaps next to them, and new rows
   that belong there wait: a new contact, or any ticket that is assigned to nobody. So deletions, merges and
   `forgetUser` read at most 100 ids at a time, and then write `scopeKey` and `id IN (…)`. The tenant stays in both. Only
-  `forgetUser` names the user instead, because it is about one account in all tenants. The one exception among these is the
-  fifth attempt to erase, see below.
+  `forgetUser` names the user instead, because it is about one account in all tenants. The one exception among these is
+  what an erasure does with tickets that it did not know, see below.
 - **Take every lock before the first read.** The first plain read of a transaction decides what all later ones see, also
   after waiting for somebody else. What was committed during the wait would be missed and left behind. So a merge locks
-  with `contacts.hold`, which reads nothing, and an erasure gets the ids of the tickets from outside of its transaction. If
-  one has been filed since, it starts again. The fifth attempt goes another way, see below.
+  with `contacts.hold`, which reads nothing, and an erasure gets the ids of the tickets from outside of its transaction. What
+  has been filed since is locked later, see below.
 
 `bun run test:races` runs deletions and merges against other requests in every order of their steps.
 
-**The fifth attempt to erase cannot fail because of new tickets.** The first four fail if a ticket
-for the contact is stored between their look for the tickets and their lock on the contact, which somebody who files without pause can cause every time. So the last one does
-not look. It locks the contact, and nobody can file for it any more. Then it locks all tickets of the contact and of those
-merged into it, whatever they are, by their contact, and waits for whoever is writing to one of them. Only then does it
-read. What had been accepted by then is erased as a whole. A visitor who comes later finds no contact, becomes a new one,
-and keeps everything. An agent is told `CONTACT_NOT_FOUND`.
+**An erasure does not fail because of new tickets.** Somebody can file for the contact after the plugin has looked for its
+tickets and before it locks the contact. Whoever files without pause does so every time. So the list is only a hint, and an
+erasure has this order, in one attempt:
 
-- It locks by contact, as 0.0.3 always did, so on MySQL others may have to wait for it, see below. That is why it is the last
-  one.
+1. Look for the ids of the tickets, outside of the transaction.
+2. Lock the contact. From now on nobody can file for it. Then lock the tickets from the list, by id.
+3. Read for the first time. This finds every ticket, also those that are not in the list. We call these **late**.
+4. Delete the tickets from the list, with everything in them, by id.
+5. Lock the late tickets by id, which waits for whoever is writing to one of them. Then change `createdAt` of their conversations, delete their
+   messages, tokens and conversations, and them.
+6. Delete the contact, and those merged into it. Look whether a ticket is left: then everything is taken back, and the answer is
+   `CONTACT_CONFLICT`.
+
+- **Why the conversations are changed first.** What somebody wrote to a late ticket between steps 3 and 5 is not in the snapshot that
+  MySQL took in step 3, and no plain read shows it. An `UPDATE` finds it, and a row that a transaction has changed is one that it can read.
+  `messages` are then deleted by their conversation without looking for them.
+- **Why the late ones come last.** Finding rows by ticket or by conversation locks the gaps next to them on MySQL. Right before the commit, that is short.
+- **Step 5 is the only lock that is out of order.** Whoever has locked a late ticket and wants a known one, as `forgetUser` can, ends in a
+  deadlock with the erasure. The database ends one of the two, everything of that one is taken back, and it runs again, up to five times.
+- What had been accepted when the contact was locked is erased as a whole. A visitor who comes later finds no contact, becomes a
+  new one, and keeps everything. An agent is told `CONTACT_NOT_FOUND`.
 - It can still end with an error of the database, like every write: a lock that took longer than
-  `innodb_lock_wait_timeout`, or a deadlock five times in a row. Nothing is deleted then.
-- An erasure answers `CONTACT_CONFLICT` only if another contact is merged into this one while it runs: `beforeContactDelete`
-  has not been asked about that one.
-- A process of 0.0.2 that still runs does not lock the contact it files for. No attempt can keep it out, see
+  `innodb_lock_wait_timeout`, or a deadlock five times in a row. Nothing is deleted then, and the answer is that error. Only deadlocks are repeated.
+- It answers `CONTACT_CONFLICT` if another contact is merged into this one while it runs: `beforeContactDelete`
+  has not been asked about that one. A repository of your own can cause it, too, see [PROVIDER-CONTRACTS.md](PROVIDER-CONTRACTS.md#what-changed-after-003).
+- A process of 0.0.2 that still runs does not lock the contact it files for, and nothing can keep it out, see
   [UPGRADING.md](UPGRADING.md).
 
 ### Who still waits
 
 - **Whoever has to do with the contact** that is being deleted or merged.
-- **Anybody, while thousands of tickets are erased on MySQL with random ids.** The first four attempts lock rows only. But if a new row
+- **Anybody, while thousands of tickets are erased on MySQL with random ids.** An erasure locks rows only, except for late tickets. But if a new row
   has to go into a full page of the table, MySQL splits the page and turns the lock on the row after the split into one on
   the end of the page before it. Whoever wants to insert there waits until the erasure is finished, or fails after
   `innodb_lock_wait_timeout`, 50 seconds. If they are filing a ticket, they hold the counter, and everybody in the same
@@ -152,12 +164,9 @@ and keeps everything. An agent is told `CONTACT_NOT_FOUND`.
   `SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED` for each connection, and the plugin does not change it. Our whole
   MySQL suite and `test:races` pass with it on 8.4. Otherwise
   erase such contacts when little is going on. A buffer pool that holds your data makes it several times shorter.
-- **Anybody, while a contact is erased for whom somebody files without pause,** on MySQL with its default isolation. That is
-  the fifth attempt. It locks the tickets by their contact, and with them the gaps on both sides of the contact, and of each
-  one merged into it, in the index. Whoever files a ticket that belongs into such a gap waits until the erasure is finished,
-  and holds the counter meanwhile: a new contact, or an existing one next to it. With serial ids, the contact before it
-  always does. This needs neither many tickets nor random ids, and whoever files can bring it about. 0.0.3 did so with every
-  erasure. `READ COMMITTED` avoids it.
+- **Anybody, for a moment, while a contact is erased for whom somebody files without pause,** on MySQL with its default isolation.
+  Late tickets lock gaps, right before the commit. That needs somebody to file in the few milliseconds before the lock on the contact, so there
+  are few of them. If very many were late, it would take longer.
 - **Anybody, for a short time, if the tables have only a few hundred rows** and the database is MySQL. If 100 ids are a
   large part of a table, MySQL reads and locks all of it. The longest wait was about 75 ms.
 - **`purgeHelpdeskOrganization`** deletes by tenant and still locks gaps.

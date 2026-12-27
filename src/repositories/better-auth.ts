@@ -325,7 +325,7 @@ function build(
         });
         return merged;
       },
-      async erase(scope, id, ticketIds, mergedIds) {
+      async erase(scope, id, ticketIds) {
         const where = scopeWhere(scope);
         const count = await db.updateMany({
           model: MODELS.contact,
@@ -344,22 +344,51 @@ function build(
           }
         };
         // By contact, nobody has to know the tickets, but on MySQL others may wait, too.
-        if (!ticketIds || mergedIds) await wait("contactId", [id, ...(mergedIds ?? [])]);
-        else await wait("id", ticketIds);
-        // The first read, now that everything is locked.
+        if (ticketIds) await wait("id", ticketIds);
+        else await wait("contactId", [id]);
+        // The first read. Nobody can file for the contact any more, so it finds every ticket.
         const merged = await allIds(MODELS.contact, [...where, is("mergedIntoId", id)]);
         const known = new Set(ticketIds);
+        const late: string[] = [];
+        const remove = async (ids: string[]) => {
+          if (ids.length === 0) return;
+          await removeAll(scope, MODELS.conversation, isIn("ticketId", ids), (conversations) =>
+            removeAll(scope, MODELS.message, isIn("conversationId", conversations)),
+          );
+          await removeAll(scope, MODELS.accessToken, isIn("ticketId", ids));
+          await db.deleteMany({ model: MODELS.ticket, where: [...where, isIn("id", ids)] });
+        };
         // 0.0.2 leaves tickets and tokens with a merged contact.
-        for (const contactId of ticketIds ? [...merged, id] : [id]) {
-          const tickets = await allIds(MODELS.ticket, [...where, is("contactId", contactId)]);
-          if (ticketIds && !mergedIds && tickets.some((ticket) => !known.has(ticket))) return -1;
+        for (const contactId of [...merged, id]) {
           await removeAll(scope, MODELS.accessToken, is("contactId", contactId));
-          await removeAll(scope, MODELS.ticket, is("contactId", contactId), async (ids) => {
-            await removeAll(scope, MODELS.conversation, isIn("ticketId", ids), (conversations) =>
-              removeAll(scope, MODELS.message, isIn("conversationId", conversations)),
-            );
-            await removeAll(scope, MODELS.accessToken, isIn("ticketId", ids));
+          await eachIds(MODELS.ticket, [...where, is("contactId", contactId)], async (ids) => {
+            late.push(...ids.filter((ticket) => !known.has(ticket)));
+            await remove(ids.filter((ticket) => known.has(ticket)));
           });
+        }
+        // Tickets that nobody told us about were not locked before the first read, so on MySQL we
+        // may not see what was written to them since. Writes do not miss that, but lock gaps, and
+        // others wait. So these tickets come last, right before the commit. This is the only lock
+        // that is taken out of order. If that ends in a deadlock, everything runs again.
+        await wait("id", late);
+        for (let at = 0; at < late.length; at += BATCH) {
+          const ids = late.slice(at, at + BATCH);
+          const of = [...where, isIn("ticketId", ids)];
+          // A row that we have changed is one that we can read. So the value must be another one
+          // than before, and no conversation is from 1970.
+          await db.updateMany({
+            model: MODELS.conversation,
+            where: of,
+            update: { createdAt: new Date(86_400_000) },
+          });
+          // Not `removeAll`: it would look for the messages first, and may not see all of them.
+          await eachIds(MODELS.conversation, of, (conversations) =>
+            db.deleteMany({
+              model: MODELS.message,
+              where: [...where, isIn("conversationId", conversations)],
+            }),
+          );
+          await remove(ids);
         }
         await removeAll(scope, MODELS.contact, is("mergedIntoId", id));
         await db.deleteMany({ model: MODELS.contact, where: [...where, is("id", id)] });

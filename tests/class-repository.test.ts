@@ -3,12 +3,12 @@ import { createAuth, repositoryOf, signUp } from "./harness.js";
 
 // Without `hold`, this is our own repository with parts missing, and shows how it is called. It is
 // no model for MySQL: a repository without it must write by contact, as legacy-repository.ts does.
-for (const [hold, last] of [
+for (const [hold, late] of [
   [true, false],
   [true, true],
   [false, false],
 ]) {
-  test(`merges and erases with a repository whose methods use this, hold: ${hold}, last attempt: ${last}`, async () => {
+  test(`merges and erases with a repository whose methods use this, hold: ${hold}, late tickets: ${late}`, async () => {
     const options = { agents: { resolveRoles: () => "admin" as const } };
     const { Database } = await import("bun:sqlite");
     const database = new Database(":memory:");
@@ -38,7 +38,7 @@ for (const [hold, last] of [
         looks++;
         const ids = await idsByContact.apply(this, input);
         // As if each ticket had been filed right after we looked.
-        return last ? [] : ids;
+        return late ? [] : ids;
       };
     }
     const auth = await createAuth({ ...options, repository }, { database });
@@ -46,7 +46,8 @@ for (const [hold, last] of [
     const create = async (email: string) =>
       (await auth.api.createHelpdeskContact({ body: { email }, headers })).contact.id;
     const [sourceId, targetId] = [await create("a@example.com"), await create("b@example.com")];
-    const { ticket } = await auth.api.createHelpdeskTicket({
+    const scope = { type: "instance", id: "default" } as const;
+    const { ticket, conversation } = await auth.api.createHelpdeskTicket({
       body: { contactId: sourceId, subject: "S", body: "B" },
       headers,
     });
@@ -56,7 +57,14 @@ for (const [hold, last] of [
     const body = { contactId: targetId, mode: "erase" as const };
     await auth.api.deleteHelpdeskContact({ body, headers });
     await expect(auth.api.getHelpdeskTicket({ query, headers })).rejects.toThrow();
-    // For the contact and the merged one, in each attempt but the last.
-    expect(looks).toBe(!hold ? 0 : last ? 8 : 2);
+    // For the contact and the merged one, whether it knows the tickets or not.
+    expect(looks).toBe(hold ? 2 : 0);
+    expect(await own.tickets.idsByContact?.(scope, targetId)).toEqual([]);
+    for (const id of [sourceId, targetId]) {
+      expect(await own.contacts.findById(scope, id)).toBeNull();
+    }
+    const page = { conversationId: conversation.id, limit: 5, order: "asc" } as const;
+    expect((await own.messages.list(scope, page)).items).toEqual([]);
+    expect(await own.conversations.findById(scope, conversation.id)).toBeNull();
   });
 }

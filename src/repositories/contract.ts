@@ -15,8 +15,9 @@ import type { HelpdeskEvent, HelpdeskEventActor, NewHelpdeskEvent } from "../eve
  *   cursor, or one of another sort order, throws `HelpdeskError("INVALID_CURSOR")`. Clients can
  *   make up a well-formed one, so it must never widen what the scope and the filters allow.
  * - The guards of an update decide together with the write, not before it.
- * - Inside a transaction, rows are locked in this order: contacts, tickets, the counter. A
- *   transaction that the database aborts because of a deadlock is run again.
+ * - Inside a transaction, rows are locked in this order: contacts, tickets, the counter. Only
+ *   `contacts.erase` may have to lock tickets later. A transaction that the database aborts
+ *   because of a deadlock is run again, a limited number of times. Nothing else is.
  * - Methods marked *system* have no scope argument. They serve the outbox worker and
  *   token resolution, and are never reachable with a client-supplied scope.
  */
@@ -55,7 +56,7 @@ export interface HelpdeskRepository {
     reassignContact(scope: HelpdeskScope, fromId: string, toId: string): Promise<void>;
     /**
      * The ids of all tickets of a contact. Optional, and only asked if there is a `contacts.hold`:
-     * then `contacts.erase` gets them. Implement them together, with both of its lists, or none.
+     * then `contacts.erase` gets them, and it is asked again after that. Implement both, or none.
      */
     idsByContact?(scope: HelpdeskScope, contactId: string): Promise<string[]>;
     /** *System.* Tickets without a number, oldest first. */
@@ -145,27 +146,25 @@ export interface HelpdeskRepository {
      */
     anonymize(scope: HelpdeskScope, id: string, now: Date): Promise<number | null>;
     /**
-     * Permanently deletes the contact, those merged into it, and its tickets with everything
+     * Permanently deletes the contact, those merged into it, and all their tickets with everything
      * in them. Returns how many had been merged into it, or null if it does not exist or is
-     * merged itself. Do not rely on cascading foreign
-     * keys, and lock the tickets before you look for their messages: some may be on their way.
-     * Without `ticketIds`, tickets that are still with a merged contact are not covered.
+     * merged itself. Do not rely on cascading foreign keys, and lock the tickets before you look
+     * for their messages: some may be on their way.
+     *
+     * Without `ticketIds`, the caller has moved the tickets of merged contacts to this one before.
      *
      * `ticketIds` are those of the contact and of all merged into it, read before the transaction.
-     * Only given if there are `hold` and `idsByContact`. Lock these, then read which tickets there
-     * are: return -1 if one is not among them. The caller rolls back and reads again.
+     * Only given if there are `hold` and `idsByContact`. Lock the contact, then these, and only
+     * then read. **Others may have been filed in between, so the list is a hint, not the truth.**
+     * There are two correct answers to a ticket that is not in it:
+     * - Delete it as well, with everything in it, also what was committed after your first read.
+     *   Lock it before you look for its messages. On MySQL, a plain read does not show them.
+     * - Return -1. The caller rolls back, and the erasure fails with `CONTACT_CONFLICT`.
      *
-     * `mergedIds` come with the fifth attempt, after four times -1, and `ticketIds` is empty then.
-     * Lock the contact, then all tickets of it and of these by their contact, and only then read.
-     * Nobody can file for the contact any more, so do not return -1. If you ignore `mergedIds`, you
-     * will return -1 for the first ticket: the erasure fails, and nothing is lost.
+     * Never leave it behind and return a count. The caller looks for tickets that are left and then
+     * fails as well, but it cannot see messages, conversations or tokens without their ticket.
      */
-    erase(
-      scope: HelpdeskScope,
-      id: string,
-      ticketIds?: readonly string[],
-      mergedIds?: readonly string[],
-    ): Promise<number | null>;
+    erase(scope: HelpdeskScope, id: string, ticketIds?: readonly string[]): Promise<number | null>;
     findByIdentityKey(scope: HelpdeskScope, identityKey: string): Promise<Contact | null>;
     /**
      * *System.* Every contact with this `userId`, in all scopes. Optional: without it, the contacts

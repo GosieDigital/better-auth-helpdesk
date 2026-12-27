@@ -20,12 +20,12 @@ const seconds = Number(process.env.RACE_SECONDS ?? 120);
 
 // A into B, B into C, each with a ticket and a token that 0.0.2 left there. The reply is to the
 // ticket of one of them. In a merge, the source is the contact that is locked first or second.
-// "erase-last" is the fifth attempt, after four that have missed a ticket. "own" is the contact's
+// "erase-late" knows none of the tickets, as if all had been filed right after it had looked. "own" is the contact's
 // account, which gets another address. "merge" merges somebody into the contact, "away" merges the
 // contact into somebody. "erase-mixed" knows every ticket but the one that somebody writes to, and
 // "forget" deletes an agent to whom that one and a known one are assigned. "two" are two visitors,
 // and "many" has 110 more merged contacts. These have thousands of orders, so there the erasure
-// stops only at its locks, its first read and its commit.
+// stops only at its locks and other changes, its first read and its commit.
 const CASES = [
   ...["a", "b", "c"].flatMap((at) => [`erase reply ${at}`, `anonymize reply ${at}`]),
   "erase file c",
@@ -33,7 +33,7 @@ const CASES = [
   ...[
     ...["reply a", "reply b", "reply c", "conversation c", "file c", "two c"],
     ...["token c", "address c", "own c", "merge c", "away c", "erase c", "many c"],
-  ].map((write) => `erase-last ${write}`),
+  ].map((write) => `erase-late ${write}`),
   ...["reply a", "reply c", "conversation c", "forget a", "forget c"].map(
     (write) => `erase-mixed ${write}`,
   ),
@@ -105,8 +105,8 @@ const step = (method: string, model: string, inside: boolean) => {
 const deleter = await gatedAuth(plain, options, overrides, (adapter) =>
   gated(adapter, schedule, "deletion", step),
 );
-// Never knows a ticket, so four attempts fail, before anybody else moves. Then it stops at each step.
-let attempts = 0;
+// Knows no ticket, or all but one. Others move after it has looked, and then it stops at each step.
+let looked = false;
 let brief = false;
 let reads = 0;
 /** The one ticket that the erasure does not know. Without it, none is known. */
@@ -119,12 +119,15 @@ const last = await gatedAuth(
     gated(adapter, schedule, "deletion", (method, model, inside) => {
       if (method === "begin") {
         reads = 0;
-        if (++attempts === 5) return "the last attempt";
+        if (!looked) {
+          looked = true;
+          return "has looked";
+        }
       }
-      if (attempts < 5) return null;
+      if (!looked) return null;
       if (method.startsWith("find")) reads++;
       const first = method.startsWith("find") && reads === 1;
-      const stop = !brief || method === "commit" || reads === 0 || first;
+      const stop = !brief || method === "commit" || reads === 0 || first || method === "updateMany";
       return stop ? step(method, model, inside) : null;
     }),
   (own) => ({
@@ -307,7 +310,7 @@ async function run(name: string, choice: number[]): Promise<Outcome> {
     const mode = erase ? "erase" : "anonymize";
     const { api } = operation === "erase" || !erase ? deleter : last;
     unknown = operation === "erase-mixed" ? ticketId : null;
-    attempts = 0;
+    looked = false;
     reads = 0;
     forgets = write === "forget";
     brief = ["two", "many", "forget"].includes(write);
@@ -429,8 +432,8 @@ async function run(name: string, choice: number[]): Promise<Outcome> {
   for (const who of ["writer", "second"] as const) {
     if (!accepted.includes(out[who])) wrong.push(`${who}: ${out[who]}`);
   }
-  if (["erase-last", "erase-mixed"].includes(operation ?? "") && attempts < 5)
-    wrong.push(`only ${attempts} attempts`);
+  if (["erase-late", "erase-mixed"].includes(operation ?? "") && !looked)
+    wrong.push("the erasure never began");
   if (operation === "merge") {
     const before = trace.indexOf("writer:commit") < trace.indexOf("deletion:commit");
     const found = (await ticketsOf(target)).length;

@@ -215,49 +215,37 @@ export function createContactOperations(
       );
       const now = new Date();
       const erase = mode === "erase";
-      for (let tries = 1; ; tries++) {
-        const last = tries === 5;
-        let late = false;
-        let ticketIds: string[] | undefined;
-        // Without `hold`, everything is locked and moved by contact, as in 0.0.3.
-        if (erase && repository.contacts.hold && repository.tickets.idsByContact) {
-          ticketIds = [];
-          // Whoever files without pause is faster than us each time. The last attempt does not look:
-          // once it has the contact nobody can file, and then it locks whatever tickets there are.
-          for (const { id } of last ? [] : [contact, ...merged]) {
-            ticketIds.push(...(await repository.tickets.idsByContact(scope, id)));
-          }
-        }
-        try {
-          return await commit(access, now, async (tx, emit) => {
-            // We never leave anything with a merged contact, but 0.0.2 files for them if it still
-            // runs. Before any read, for the reason that `erase` gives.
-            for (const { id } of erase && !ticketIds ? merged : []) {
-              await tx.accessTokens.deleteByContact(scope, id);
-              await tx.tickets.reassignContact(scope, id, contact.id);
-            }
-            const deleted = erase
-              ? await tx.contacts.erase(
-                  scope,
-                  contact.id,
-                  ticketIds,
-                  last ? merged.map(({ id }) => id) : undefined,
-                )
-              : await tx.contacts.anonymize(scope, contact.id, now);
-            if (deleted === null) throw new HelpdeskError("CONTACT_NOT_FOUND");
-            late = deleted < 0;
-            // Merges only ever add. Nobody has been asked about one that came in meanwhile.
-            if (deleted !== merged.length) throw new HelpdeskError("CONTACT_CONFLICT");
-            for (const { id } of erase ? [] : [contact, ...merged]) {
-              await tx.accessTokens.deleteByContact(scope, id);
-            }
-            emit({ type: "contact.deleted", data: { contactId: contact.id, mode } });
-          });
-        } catch (error) {
-          // A ticket was filed after we had read which ones there are.
-          if (!late || last) throw error;
+      let ticketIds: string[] | undefined;
+      // Without `hold`, everything is locked and moved by contact, as in 0.0.3.
+      if (erase && repository.contacts.hold && repository.tickets.idsByContact) {
+        ticketIds = [];
+        for (const { id } of [contact, ...merged]) {
+          ticketIds.push(...(await repository.tickets.idsByContact(scope, id)));
         }
       }
+      await commit(access, now, async (tx, emit) => {
+        // We never leave anything with a merged contact, but 0.0.2 files for them if it still
+        // runs. Before any read, for the reason that `erase` gives.
+        for (const { id } of erase && !ticketIds ? merged : []) {
+          await tx.accessTokens.deleteByContact(scope, id);
+          await tx.tickets.reassignContact(scope, id, contact.id);
+        }
+        const deleted = erase
+          ? await tx.contacts.erase(scope, contact.id, ticketIds)
+          : await tx.contacts.anonymize(scope, contact.id, now);
+        if (deleted === null) throw new HelpdeskError("CONTACT_NOT_FOUND");
+        // Merges only ever add. Nobody has been asked about one that came in meanwhile.
+        let complete = deleted === merged.length;
+        // A repository may have missed what was filed after we had looked. Never call that a success.
+        for (const { id } of ticketIds ? [contact, ...merged] : []) {
+          complete &&= !(await tx.tickets.idsByContact?.(scope, id))?.length;
+        }
+        if (!complete) throw new HelpdeskError("CONTACT_CONFLICT");
+        for (const { id } of erase ? [] : [contact, ...merged]) {
+          await tx.accessTokens.deleteByContact(scope, id);
+        }
+        emit({ type: "contact.deleted", data: { contactId: contact.id, mode } });
+      });
     },
 
     /** One page of tickets, each with everything in it. Not a snapshot. */

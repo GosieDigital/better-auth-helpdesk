@@ -596,7 +596,7 @@ export function integrationSuite(
             }),
         ][round % 3];
         await Bun.sleep(5);
-        // None of them gives up, however much is filed: the last attempt of an erasure lets nobody in.
+        // None of them gives up, however much is filed: an erasure takes along what comes in after it has looked.
         const answer = await outcome((change?.() ?? Promise.reject()).then(() => "ok"));
         done = true;
         await Promise.all(visitors);
@@ -1178,16 +1178,47 @@ export function integrationSuite(
       for (const hash of issued) expect(await store.accessTokens.findByHash(hash)).toBeNull();
     });
 
-    test("erasing starts again if a ticket is filed after it has looked, and does not look a fifth time", async () => {
+    /** That nothing of these is left: tickets, conversations, their messages, tokens, contacts. */
+    const gone = async (what: {
+      tickets?: string[];
+      conversations?: string[];
+      tokens?: string[];
+      contacts?: string[];
+    }) => {
       const store = await repository();
-      const { auth, contact, headers } = await desk();
-      for (const [times, looked] of [
-        [0, 1],
-        [3, 4],
-        [4, 4],
-      ] as const) {
+      const left: string[] = [];
+      for (const id of what.tickets ?? []) {
+        if (await store.tickets.findById(instanceScope, id)) left.push(`ticket ${id}`);
+      }
+      for (const conversationId of what.conversations ?? []) {
+        const page = { conversationId, limit: 5, order: "asc" } as const;
+        if ((await store.messages.list(instanceScope, page)).items.length > 0)
+          left.push(`message in ${conversationId}`);
+        if (await store.conversations.findById(instanceScope, conversationId))
+          left.push(`conversation ${conversationId}`);
+      }
+      for (const hash of what.tokens ?? []) {
+        if (await store.accessTokens.findByHash(hash)) left.push(`token ${hash}`);
+      }
+      for (const id of what.contacts ?? []) {
+        if (await store.contacts.findById(instanceScope, id)) left.push(`contact ${id}`);
+      }
+      return left;
+    };
+
+    test("erasing takes along what is filed after it has looked, with everything in it, and looks once", async () => {
+      const store = await repository();
+      const { auth, contact, headers, file } = await desk();
+      const kept = await file((await contact()).id);
+      for (const late of [0, 1, 3]) {
         const { id: contactId } = await contact();
-        const filed: string[] = [];
+        const before = await file(contactId);
+        const all = {
+          tickets: [before.ticket.id],
+          conversations: [before.conversation.id],
+          tokens: [] as string[],
+          contacts: [contactId],
+        };
         let looks = 0;
         const erasing = instance({
           repository: {
@@ -1196,50 +1227,60 @@ export function integrationSuite(
               ...store.tickets,
               idsByContact: async (scope, id) => {
                 const ids = (await store.tickets.idsByContact?.(scope, id)) ?? [];
-                if (looks++ < times) {
-                  const { conversation } = await auth.api.createHelpdeskTicket({
+                looks++;
+                for (let k = 0; k < late; k++) {
+                  const { ticket, conversation } = await auth.api.createHelpdeskTicket({
                     body: { contactId, subject: "S", body: "B" },
                     headers,
                   });
-                  filed.push(conversation.id);
+                  const { accessToken } = await auth.api.issueHelpdeskAccessToken({
+                    body: { ticketId: ticket.id },
+                  });
+                  all.tickets.push(ticket.id);
+                  all.conversations.push(conversation.id);
+                  all.tokens.push(await sha256(accessToken));
                 }
                 return ids;
               },
             },
           },
         });
-        await erasing.$context;
-        await repository();
+        await usable(erasing);
+        expect(await gone(all)).toHaveLength(4);
         await erasing.api.deleteHelpdeskContact({ body: { contactId, mode: "erase" }, headers });
-        expect([looks, filed.length]).toEqual([looked, times]);
+        expect([looks, all.tickets.length, all.tokens.length]).toEqual([1, 1 + late, late]);
         expect(await store.tickets.idsByContact?.(instanceScope, contactId)).toEqual([]);
-        expect(await store.contacts.findById(instanceScope, contactId)).toBeNull();
-        for (const conversationId of filed) {
-          const page = { conversationId, limit: 5, order: "asc" } as const;
-          expect((await store.messages.list(instanceScope, page)).items).toEqual([]);
-          expect(await store.conversations.findById(instanceScope, conversationId)).toBeNull();
-        }
+        expect(await gone(all)).toEqual([]);
       }
+      expect((await store.tickets.findById(instanceScope, kept.ticket.id))?.id).toBe(
+        kept.ticket.id,
+      );
     });
 
-    /** Our repository, but each attempt to erase except the last one misses a ticket. */
-    const lastAttempt = async (before = async () => {}): Promise<HelpdeskRepository> => {
+    /**
+     * Our repository, but an erasure knows none of the tickets, as if each had been filed right
+     * after it had looked. `before` runs between that and the transaction.
+     */
+    const knowsNoTicket = async (before = async () => {}): Promise<HelpdeskRepository> => {
       const own = await repository();
-      let attempts = 0;
+      let began = false;
       return {
         ...own,
         tickets: { ...own.tickets, idsByContact: async () => [] },
         async transaction(work) {
-          if (++attempts === 5) await before();
+          if (!began) {
+            began = true;
+            await before();
+          }
           return own.transaction(work);
         },
       };
     };
 
     for (const at of ["first", "middle", "last", "new ticket"] as const) {
-      test(`the last attempt to erase waits for a write that is under way, and takes it along: ${at}`, async () => {
+      test(`erasing tickets it does not know waits for a write that is under way, and takes it along: ${at}`, async () => {
         // What 0.0.2 left at each of a chain of merged contacts, each with a token. The write begins
-        // after four attempts have failed, and has not committed when the last one locks the contact.
+        // after the erasure has looked, and has not committed when it locks the contact.
         const store = await repository();
         const { contact, file, merge } = await desk();
         const chain = { first: await contact(), middle: await contact(), last: await contact() };
@@ -1298,7 +1339,7 @@ export function integrationSuite(
           }),
         );
         const erasing = instance({
-          repository: await lastAttempt(async () => {
+          repository: await knowsNoTicket(async () => {
             begun.resolve();
             await (name.includes("SQLite") ? writing : written.promise);
           }),
@@ -1336,7 +1377,7 @@ export function integrationSuite(
 
     // Whatever order they are locked in, one of these is in the second hundred.
     for (const at of ["each", "the last by id", "the first created", "the last created"] as const)
-      test(`the last attempt to erase covers more than 100 merged contacts, and waits for a write to ${at}`, async () => {
+      test(`erasing tickets it does not know covers more than 100 merged contacts, and waits for a write to ${at}`, async () => {
         const store = await repository();
         const { contact, file, merge } = await desk();
         const target = await contact();
@@ -1364,7 +1405,7 @@ export function integrationSuite(
         const written = Promise.withResolvers<void>();
         const erased = Promise.withResolvers<void>();
         const erasing = instance({
-          repository: await lastAttempt(async () => {
+          repository: await knowsNoTicket(async () => {
             begin();
             await (name.includes("SQLite") ? writing : written.promise);
           }),
@@ -1439,7 +1480,7 @@ export function integrationSuite(
         expect(await store.contacts.findById(instanceScope, target.id)).toBeNull();
       }, 60_000);
 
-    test("the last attempt to erase takes along more than 100 conversations that a write adds to one ticket", async () => {
+    test("erasing a ticket it does not know takes along more than 100 conversations that a write adds to one ticket", async () => {
       const store = await repository();
       const { contact, file, headers } = await desk();
       const { id: contactId } = await contact();
@@ -1479,7 +1520,7 @@ export function integrationSuite(
         }),
       );
       const erasing = instance({
-        repository: await lastAttempt(async () => {
+        repository: await knowsNoTicket(async () => {
           begun.resolve();
           await (name.includes("SQLite") ? writing : written.promise);
         }),
@@ -1500,7 +1541,7 @@ export function integrationSuite(
     }, 60_000);
 
     for (const when of ["before it", "at the same time"] as const) {
-      test(`the last attempt to erase, and the contact's account gets another address ${when}`, async () => {
+      test(`erasing tickets it does not know, and the contact's account gets another address ${when}`, async () => {
         const store = await repository();
         const { auth } = await desk();
         const user = await signUp(auth, `${crypto.randomUUID()}@example.com`);
@@ -1516,7 +1557,7 @@ export function integrationSuite(
         const email = `${crypto.randomUUID()}@example.com`;
         let changing: Promise<unknown> = Promise.resolve();
         const erasing = instance({
-          repository: await lastAttempt(async () => {
+          repository: await knowsNoTicket(async () => {
             const { internalAdapter } = await auth.$context;
             changing = internalAdapter.updateUser(user.id, { email });
             if (when === "before it") {
@@ -1547,14 +1588,14 @@ export function integrationSuite(
 
     for (const direction of ["into it", "away"] as const) {
       for (const when of ["before it", "at the same time"] as const) {
-        test(`the last attempt to erase, and a merge ${direction} ${when}: only one of them happens`, async () => {
+        test(`erasing tickets it does not know, and a merge ${direction} ${when}: only one of them happens`, async () => {
           const store = await repository();
           const { contact, file, merge } = await desk();
           const [erased, other] = [await contact(), await contact()];
           const filed = [await file(erased.id), await file(other.id)];
           let merging: Promise<string> = Promise.resolve("");
           const erasing = instance({
-            repository: await lastAttempt(async () => {
+            repository: await knowsNoTicket(async () => {
               merging = outcome(
                 (direction === "away"
                   ? merge(erased.id, other.id)
@@ -1637,39 +1678,288 @@ export function integrationSuite(
       ]).toEqual(erased ? [false, 0] : [true, 1]);
     });
 
-    test("a repository that does not know the last attempt gives up, and nothing is erased", async () => {
+    // What others may have built. The first four delete everything. The other ones cannot, or do not
+    // notice, and must fail with nothing changed.
+    type Wrap = (own: HelpdeskRepository) => HelpdeskRepository;
+    /** The same change to the repository and to that of each transaction. */
+    const wrapped =
+      (change: Wrap): Wrap =>
+      (own) => ({
+        ...change(own),
+        transaction: (work) => own.transaction((tx) => work(wrapped(change)(tx))),
+      });
+    const erasesWith = (
+      erase: (own: HelpdeskRepository) => HelpdeskRepository["contacts"]["erase"],
+    ): Wrap => wrapped((own) => ({ ...own, contacts: { ...own.contacts, erase: erase(own) } }));
+    class Contacts {
+      #own: HelpdeskRepository["contacts"];
+      constructor(own: HelpdeskRepository["contacts"]) {
+        this.#own = own;
+        for (const key of Object.keys(own) as (keyof typeof own)[]) {
+          // Only what a class of theirs has, too: methods that need `this`.
+          if (!(key in Contacts.prototype)) Object.assign(this, { [key]: own[key] });
+        }
+      }
+      hold(...input: Parameters<NonNullable<HelpdeskRepository["contacts"]["hold"]>>) {
+        return this.#own.hold?.(...input);
+      }
+      erase(...input: Parameters<HelpdeskRepository["contacts"]["erase"]>) {
+        return this.#own.erase(...input);
+      }
+    }
+    class Tickets {
+      #own: HelpdeskRepository["tickets"];
+      constructor(own: HelpdeskRepository["tickets"]) {
+        this.#own = own;
+        for (const key of Object.keys(own) as (keyof typeof own)[]) {
+          if (!(key in Tickets.prototype)) Object.assign(this, { [key]: own[key] });
+        }
+      }
+      idsByContact(scope: typeof instanceScope, id: string) {
+        return this.#own.idsByContact?.(scope, id);
+      }
+    }
+    const asClasses = wrapped((own) => ({
+      ...own,
+      contacts: new Contacts(own.contacts) as unknown as HelpdeskRepository["contacts"],
+      tickets: new Tickets(own.tickets) as unknown as HelpdeskRepository["tickets"],
+    }));
+    const own: Wrap = (store) => store;
+    const customs: [string, Wrap, "ok" | "CONTACT_CONFLICT"][] = [
+      ["has every optional method", own, "ok"],
+      ["has no `hold`, as one for 0.0.3", own, "ok"],
+      [
+        "has `hold`, but does not pass on the list of tickets",
+        erasesWith((store) => (scope, id) => store.contacts.erase(scope, id)),
+        "ok",
+      ],
+      ["consists of classes", asClasses, "ok"],
+      [
+        "answers -1 for a ticket it was not told about",
+        erasesWith((store) => async (scope, id, ticketIds = []) => {
+          const merged = await store.contacts.list(scope, { mergedIntoId: id, limit: 100 });
+          for (const contact of [id, ...merged.items.map((item) => item.id)]) {
+            const found = (await store.tickets.idsByContact?.(scope, contact)) ?? [];
+            if (found.some((ticket) => !ticketIds.includes(ticket))) return -1;
+          }
+          return store.contacts.erase(scope, id, ticketIds);
+        }),
+        "CONTACT_CONFLICT",
+      ],
+      [
+        "leaves behind a ticket it was not told about, and says that it is done",
+        erasesWith((store) => async (scope, id, ticketIds = []) => {
+          const { items } = await store.contacts.list(scope, { mergedIntoId: id, limit: 100 });
+          for (const ticketId of ticketIds) {
+            await store.accessTokens.deleteByTicket(scope, ticketId);
+            await store.tickets.update(scope, ticketId, { status: "closed" });
+          }
+          return items.length;
+        }),
+        "CONTACT_CONFLICT",
+      ],
+    ];
+    for (const [kind, wrap, expected] of customs) {
+      test(`erasing late tickets and what 0.0.2 left, with a repository that ${kind}: ${expected}`, async () => {
+        const store = await repository();
+        const { api, contact, file, merge, headers } = await desk();
+        const [source, target] = [await contact(), await contact()];
+        await merge(source.id, target.id);
+        // One that 0.0.2 left with the merged contact, one of the contact, and later a late one.
+        const filed = [await file(target.id)];
+        const leftover = filed[0]?.ticket.id ?? "";
+        await store.tickets.reassignContact(instanceScope, target.id, source.id);
+        filed.push(await file(target.id));
+        const issued = [token(leftover, source.id), token(filed[1]?.ticket.id ?? "", target.id)];
+        for (const one of issued) await store.accessTokens.create(instanceScope, one);
+        const base = kind.includes("0.0.3") ? await legacy() : store;
+        const theirs = wrap(base);
+        const { hold } = theirs.contacts;
+        expect(hold === undefined).toBe(kind.includes("0.0.3"));
+        let began = false;
+        const erasing = instance({
+          repository: {
+            ...theirs,
+            async transaction(work) {
+              // After it has looked, and before it locks anything.
+              if (!began) {
+                began = true;
+                const late = await file(target.id);
+                const { accessToken } = await api.issueHelpdeskAccessToken({
+                  body: { ticketId: late.ticket.id },
+                });
+                filed.push(late);
+                issued.push({ ...issued[0], tokenHash: await sha256(accessToken) } as never);
+              }
+              return theirs.transaction(work);
+            },
+          },
+        });
+        await usable(erasing);
+        const all = () => ({
+          tickets: filed.map(({ ticket }) => ticket.id),
+          conversations: filed.map(({ conversation }) => conversation.id),
+          tokens: issued.map(({ tokenHash }) => tokenHash),
+          contacts: [source.id, target.id],
+        });
+        const body = { contactId: target.id, mode: "erase" } as const;
+        expect(await outcome(erasing.api.deleteHelpdeskContact({ body, headers }))).toBe(expected);
+        expect(filed).toHaveLength(3);
+        // Three each of tickets, conversations, their messages and tokens, and two contacts.
+        const left = await gone(all());
+        expect(left).toHaveLength(expected === "ok" ? 0 : 14);
+        if (expected === "ok") return;
+        expect((await store.contacts.findById(instanceScope, target.id))?.deletedAt).toBeNull();
+        const found = await store.tickets.findById(instanceScope, leftover);
+        expect([found?.contactId, found?.status]).toEqual([source.id, "open"]);
+        // Nothing was in the way but the late ticket. The next one knows it.
+        const again = outcome(erasing.api.deleteHelpdeskContact({ body, headers }));
+        expect(await again).toBe(kind.includes("-1") ? "ok" : "CONTACT_CONFLICT");
+        expect(await gone(all())).toHaveLength(kind.includes("-1") ? 0 : 14);
+      });
+    }
+
+    /** An erasure of one known and one late ticket, whose lock of the late one fails so often. */
+    async function lateLock(failures: number, failure: () => Error) {
       const store = await repository();
-      const { contact, file, merge } = await desk();
-      const [source, target] = [await contact(), await contact()];
-      await merge(source.id, target.id);
-      const { ticket } = await file(target.id);
-      await store.tickets.reassignContact(instanceScope, target.id, source.id);
-      const own = await lastAttempt();
-      const erasing = instance({
-        repository: {
-          ...own,
-          transaction: (work) =>
-            own.transaction((tx) =>
-              work({
-                ...tx,
-                contacts: {
-                  ...tx.contacts,
-                  erase: (scope, id, ticketIds) => tx.contacts.erase(scope, id, ticketIds),
-                },
-              }),
-            ),
+      const { contact, file, headers } = await desk();
+      const { id: contactId } = await contact();
+      const [known, late] = [await file(contactId), await file(contactId)];
+      const all = {
+        tickets: [known.ticket.id, late.ticket.id],
+        conversations: [known.conversation.id, late.conversation.id],
+        contacts: [contactId],
+      };
+      const adapter = (await instance().$context).adapter as unknown as DBAdapter;
+      let runs = 0;
+      let left = failures;
+      /** What there was each time that it began again, and what it had deleted when it failed. */
+      const before: number[] = [];
+      const inside: number[] = [];
+      const failing = createBetterAuthRepository({
+        ...adapter,
+        transaction: async (work) => {
+          runs++;
+          before.push((await gone(all)).length);
+          let locks = 0;
+          return adapter.transaction((trx) =>
+            work({
+              ...trx,
+              updateMany: async (input) => {
+                if (input.model === "helpdeskTicket" && ++locks === 2 && left-- > 0) {
+                  inside.push(await trx.count({ model: "helpdeskTicket", where: input.where }));
+                  const where = [{ field: "id", value: known.ticket.id }];
+                  inside.push(await trx.count({ model: "helpdeskTicket", where }));
+                  throw failure();
+                }
+                return trx.updateMany(input);
+              },
+            }),
+          );
         },
       });
-      await erasing.$context;
-      await repository();
-      const { headers } = await desk();
-      const erase = erasing.api.deleteHelpdeskContact({
-        body: { contactId: target.id, mode: "erase" },
-        headers,
+      const erasing = instance({
+        outbox: { dispatch: "manual" },
+        // An event is only stored if somebody wants it.
+        hooks: { afterContactDelete: () => {} },
+        repository: {
+          ...failing,
+          tickets: { ...failing.tickets, idsByContact: async () => [known.ticket.id] },
+        },
       });
-      expect(await outcome(erase)).toBe("CONTACT_CONFLICT");
-      expect((await store.tickets.findById(instanceScope, ticket.id))?.contactId).toBe(source.id);
-      expect((await store.contacts.findById(instanceScope, target.id))?.deletedAt).toBeNull();
+      await usable(erasing);
+      const body = { contactId, mode: "erase" } as const;
+      const answer = await outcome(erasing.api.deleteHelpdeskContact({ body, headers }));
+      const events = (await store.outbox.due(new Date(Date.now() + 1e6), 1000)).filter(
+        ({ event }) => event.type === "contact.deleted" && event.data.contactId === contactId,
+      );
+      for (const record of events) await store.outbox.complete(record);
+      return { answer, runs, before, inside, left: await gone(all), events: events.length };
+    }
+    const failed = (code: string) => () => Object.assign(new Error(`failed: ${code}`), { code });
+
+    for (const code of ["ER_LOCK_DEADLOCK", "40P01", "40001", "P2034"]) {
+      test(`a deadlock (${code}) at the late tickets takes everything back, and the erasure runs again`, async () => {
+        const result = await lateLock(2, failed(code));
+        expect(result).toEqual({
+          answer: "ok",
+          runs: 3,
+          // Each time all of it was there again, although the known ticket had been deleted.
+          before: [7, 7, 7],
+          inside: [1, 0, 1, 0],
+          left: [],
+          events: 1,
+        });
+      });
+    }
+
+    test("after five deadlocks at the late tickets, the erasure fails with that error, and nothing is gone", async () => {
+      const { answer, runs, before, left, events } = await lateLock(9, failed("ER_LOCK_DEADLOCK"));
+      expect(answer).toContain("failed: ER_LOCK_DEADLOCK");
+      expect([runs, before, left.length, events]).toEqual([5, [7, 7, 7, 7, 7], 7, 0]);
+    });
+
+    for (const code of ["ER_LOCK_WAIT_TIMEOUT", "55P03", "ECONNRESET", "23505"]) {
+      test(`another error (${code}) at the late tickets is not repeated, and nothing is gone`, async () => {
+        const { answer, runs, left, events } = await lateLock(1, failed(code));
+        expect(answer).toContain(`failed: ${code}`);
+        expect([runs, left.length, events]).toEqual([1, 7, 0]);
+      });
+    }
+
+    test("a real deadlock between a late and a known ticket: the erasure and the other one both end", async () => {
+      if (name.includes("SQLite")) return; // One connection, so nobody can be in the way.
+      const store = await repository();
+      const { contact, file, headers } = await desk();
+      const { id: contactId } = await contact();
+      const [known, late] = [await file(contactId), await file(contactId)];
+      const adapter = (await instance().$context).adapter as unknown as DBAdapter;
+      const locked = Promise.withResolvers<void>();
+      const reached = Promise.withResolvers<void>();
+      const runs = { erasure: 0, other: 0 };
+      // It has the late ticket, and wants the known one when the erasure has that.
+      const other = store.transaction(async (tx) => {
+        runs.other++;
+        await tx.tickets.update(instanceScope, late.ticket.id, {});
+        locked.resolve();
+        await reached.promise;
+        await tx.tickets.update(instanceScope, known.ticket.id, {});
+      });
+      await locked.promise;
+      const spied = createBetterAuthRepository({
+        ...adapter,
+        transaction: (work) => {
+          runs.erasure++;
+          return adapter.transaction((trx) =>
+            work({
+              ...trx,
+              findMany: (input) => {
+                // Its first read comes after its first locks.
+                reached.resolve();
+                return trx.findMany(input);
+              },
+            }),
+          );
+        },
+      });
+      const erasing = instance({
+        repository: {
+          ...spied,
+          tickets: { ...spied.tickets, idsByContact: async () => [known.ticket.id] },
+        },
+      });
+      await usable(erasing);
+      const body = { contactId, mode: "erase" } as const;
+      expect(await outcome(erasing.api.deleteHelpdeskContact({ body, headers }))).toBe("ok");
+      await other;
+      // The database has ended one of the two, and that one ran again.
+      expect(runs.erasure + runs.other).toBeGreaterThan(2);
+      const all = {
+        tickets: [known.ticket.id, late.ticket.id],
+        conversations: [known.conversation.id, late.conversation.id],
+        contacts: [contactId],
+      };
+      expect(await gone(all)).toEqual([]);
     });
 
     test("a transaction that lost a deadlock runs again, and its event is stored once", async () => {
