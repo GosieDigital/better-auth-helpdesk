@@ -1,0 +1,132 @@
+import { createAuth, signUp } from "../tests/harness.js";
+import { sha256 } from "../src/shared/crypto.js";
+// fill:  bun scripts/bench-opt.ts <kind> <ids> fill
+// run:   bun scripts/bench-opt.ts <kind> <ids> run <"REPEATABLE READ"|"READ COMMITTED"|default> <size,...> <runs>
+const [kind = "", ids = "", step = "", iso = "default", sizes = "", runs = "5"] = process.argv.slice(2);
+const serial = ids === "serial"; const O = "/tmp/claude-0/s/332834363954/scratchpad/opt";
+const name = `helpdesk_opt_${ids}`; const own = "instance:default"; const mysql = kind === "mysql";
+async function connect(db: string, limit: number) {
+  if (mysql) {
+    const { createPool } = await import("mysql2/promise");
+    const pool = createPool({ uri: process.env.TEST_MYSQL_URL!, timezone: "Z", connectionLimit: limit, ...(db && { database: db }) });
+    if (iso !== "default") pool.on("connection", (c: any) => c.query(`SET SESSION TRANSACTION ISOLATION LEVEL ${iso}`));
+    return { pool: pool as any, query: async (s: string) => (await pool.query(s))[0] as any[], end: () => pool.end() };
+  }
+  const { Pool } = await import("pg"); const url = new URL(process.env.TEST_POSTGRES_URL!); if (db) url.pathname = `/${db}`;
+  const pool = new Pool({ connectionString: url.href, max: limit });
+  return { pool: pool as any, query: async (s: string) => (await pool.query(s.replaceAll("`", '"'))).rows as any[], end: () => pool.end() };
+}
+const app = (pool: any): Promise<any> => createAuth({ agents: { resolveRoles: () => "admin" }, customers: { allowAnonymous: true, canSubmit: () => true } } as never,
+  { database: pool, ...(serial && { advanced: { database: { generateId: "serial" } } }) } as never);
+const now = () => performance.timeOrigin + performance.now();
+const code = (e: any) => String(e?.body?.code ?? e?.cause?.code ?? e?.code ?? e).slice(0, 80);
+const TABLES = ["Contact", "Ticket", "Conversation", "Message", "AccessToken"];
+const agent = { email: "agent-bench@example.com", password: "password-1234" };
+
+if (process.env.BENCH_WORKER) {
+  const db = await connect(name, 2); const auth = await app(db.pool); const headers = new Headers({ cookie: process.env.BENCH_COOKIE! });
+  await db.query("SELECT 1");
+  for await (const line of console) {
+    if (!line) continue; const { id } = JSON.parse(line); const from = now(); let error: string | null = null;
+    await auth.api.deleteHelpdeskContact({ body: { contactId: id, mode: "erase" }, headers }).catch((e: any) => { error = code(e); });
+    console.log(JSON.stringify({ from, to: now(), error }));
+  }
+} else if (step === "fill") {
+  const TICKETS = 100_000, REST = 25_000, MESSAGES = 10;
+  const server = await connect("", 1); await server.query(`DROP DATABASE IF EXISTS ${name}`); await server.query(`CREATE DATABASE ${name}`);
+  const db = await connect(name, 4); const q = db.query; const auth = await app(db.pool); const { headers } = await signUp(auth);
+  const make = async (email: string) => String((await auth.api.createHelpdeskContact({ body: { email }, headers })).contact.id);
+  await q("CREATE TABLE targets (id VARCHAR(64) PRIMARY KEY, email VARCHAR(100), tickets INT, first INT, last INT)");
+  let at = 0; const groups = [10_000, 1000, ...Array(40).fill(20)];
+  for (const [k, tickets] of groups.entries()) {
+    await make(`before-${k}@example.com`); const email = `target-${k}@example.com`; const id = await make(email);
+    await q(`INSERT INTO targets VALUES ('${id}', '${email}', ${tickets}, ${at + 1}, ${at + tickets})`); at += tickets;
+  }
+  await q("CREATE TABLE numbers (n INT PRIMARY KEY)"); await q("INSERT INTO numbers VALUES (1)");
+  for (let have = 1; have < TICKETS * MESSAGES; have *= 2) await q(`INSERT INTO numbers SELECT n + ${have} FROM numbers WHERE n + ${have} <= ${TICKETS * MESSAGES}`);
+  const id = (l: string, n: string) => (serial ? `(${n} + 1000)` : `MD5(CONCAT('${l}', ${n}))`);
+  const scopeOf = (n: string) => `CASE WHEN ${n} % 10 = 0 THEN '${own}' ELSE CONCAT('organization:', ${n} % 1000) END`;
+  await q(`INSERT INTO \`helpdeskContact\` (\`id\`, \`scopeKey\`, \`identityKey\`, \`email\`, \`emailVerified\`, \`version\`, \`createdAt\`) SELECT ${id("c", "n")}, ${scopeOf("n")}, CONCAT('email:rest-', n, '@example.com'), CONCAT('rest-', n, '@example.com'), FALSE, 0, NOW() FROM numbers WHERE n <= ${REST}`);
+  const cid = serial ? (mysql ? "CAST(id AS SIGNED)" : "CAST(id AS INTEGER)") : "id";
+  await q(`CREATE TABLE owner (n INT PRIMARY KEY, contactId ${serial ? "INT" : "VARCHAR(64)"}, scopeKey VARCHAR(100))`);
+  await q(`INSERT INTO owner SELECT n, ${id("c", `(1 + n % ${REST})`)}, ${scopeOf(`(1 + n % ${REST})`)} FROM numbers WHERE n > ${at} AND n <= ${TICKETS}`);
+  await q(`INSERT INTO owner SELECT numbers.n, ${cid}, '${own}' FROM targets JOIN numbers ON numbers.n BETWEEN targets.first AND targets.last`);
+  const oc = mysql ? "contactId" : "contactid", os = mysql ? "scopeKey" : "scopekey"; void oc; void os;
+  await q(`INSERT INTO \`helpdeskTicket\` (\`id\`, \`scopeKey\`, \`contactId\`, \`subject\`, \`status\`, \`priority\`, \`version\`, \`dedupeKey\`, \`createdAt\`, \`updatedAt\`) SELECT ${id("t", "n")}, o.scopeKey, o.contactId, 'Subject', 'open', 'normal', 1, CONCAT('t', n), NOW(), NOW() FROM owner o`);
+  await q(`INSERT INTO \`helpdeskConversation\` (\`id\`, \`scopeKey\`, \`ticketId\`, \`contactId\`, \`channel\`, \`createdAt\`) SELECT ${id("v", "n")}, o.scopeKey, ${id("t", "n")}, o.contactId, 'api', NOW() FROM owner o`);
+  await q(`INSERT INTO \`helpdeskMessage\` (\`id\`, \`scopeKey\`, \`conversationId\`, \`authorType\`, \`authorContactId\`, \`visibility\`, \`body\`, \`dedupeKey\`, \`createdAt\`) SELECT ${id("m", "m.n")}, o.scopeKey, ${id("v", "o.n")}, 'contact', o.contactId, 'public', REPEAT('x', 200), CONCAT('m', m.n), NOW() FROM numbers m JOIN owner o ON o.n = 1 + (m.n - 1) % ${TICKETS}`);
+  await q(`INSERT INTO \`helpdeskAccessToken\` (\`id\`, \`scopeKey\`, \`tokenHash\`, \`ticketId\`, \`contactId\`, \`expiresAt\`, \`createdAt\`) SELECT ${id("a", "n")}, o.scopeKey, CONCAT('h', n), ${id("t", "n")}, o.contactId, '2037-01-01', NOW() FROM owner o WHERE n % 2 = 0`);
+  // What an erasure removes, to put it back.
+  await q(`CREATE TABLE \`savedContact\` AS SELECT c.* FROM \`helpdeskContact\` c WHERE c.\`email\` LIKE 'target-%'`);
+  await q(`CREATE TABLE \`savedTicket\` AS SELECT t.* FROM \`helpdeskTicket\` t JOIN \`savedContact\` c ON c.id = t.\`contactId\``);
+  await q(`CREATE TABLE \`savedConversation\` AS SELECT v.* FROM \`helpdeskConversation\` v JOIN \`savedContact\` c ON c.id = v.\`contactId\``);
+  await q(`CREATE TABLE \`savedMessage\` AS SELECT m.* FROM \`helpdeskMessage\` m JOIN \`savedContact\` c ON c.id = m.\`authorContactId\``);
+  await q(`CREATE TABLE \`savedAccessToken\` AS SELECT a.* FROM \`helpdeskAccessToken\` a JOIN \`savedContact\` c ON c.id = a.\`contactId\``);
+  for (const [t, c] of [["Ticket", "contactId"], ["Conversation", "contactId"], ["Message", "authorContactId"], ["AccessToken", "contactId"]]) await q(`CREATE INDEX s${t} ON \`saved${t}\` (\`${c}\`)`);
+  for (const t of TABLES) { if (mysql) await q(`ANALYZE TABLE \`helpdesk${t}\``); else { await q(`VACUUM ANALYZE \`helpdesk${t}\``); if (serial) await q(`SELECT setval(pg_get_serial_sequence('"helpdesk${t}"', 'id'), 2000000)`); } }
+  console.log(`filled ${kind} ${ids} after ${Math.round(performance.now() / 1000)} s`); process.exit();
+} else {
+  const db = await connect(name, 12); const q = db.query; const auth = await app(db.pool); const { api } = auth; const { headers } = await signUp(auth, `a${Date.now()}@example.com`);
+  const [v] = await q(mysql ? "SELECT VERSION() v, @@session.transaction_isolation i" : "SELECT current_setting('server_version') v, current_setting('transaction_isolation') i");
+  const workers = Object.fromEntries(["A", "B", "C"].map((variant) => {
+    const child = Bun.spawn(["bun", `${O}/${variant}/scripts/bench-opt.ts`, ...process.argv.slice(2)], { stdin: "pipe", stdout: "pipe", stderr: "inherit", env: { ...process.env, BENCH_WORKER: "1", BENCH_COOKIE: headers.get("cookie")! } });
+    const lines = (async function* () { let text = ""; for await (const c of child.stdout) { text += new TextDecoder().decode(c); const p = text.split("\n"); text = p.pop()!; yield* p; } })();
+    return [variant, async (id: string) => { child.stdin.write(`${JSON.stringify({ id })}\n`); child.stdin.flush(); return JSON.parse((await lines.next()).value!); }];
+  }));
+  const quote = (all: any[]) => all.map((x) => `'${x}'`).join();
+  /** Puts a target back as it was: without what the senders filed, and with what was erased. */
+  async function restore(t: any) {
+    const cs = (await q(`SELECT id FROM \`helpdeskContact\` WHERE \`email\` = '${t.email}'`)).map((r) => String(r.id));
+    if (cs.length) for (;;) {
+      const extra = (await q(`SELECT t.id FROM \`helpdeskTicket\` t LEFT JOIN \`savedTicket\` s ON s.\`contactId\` = t.\`contactId\` AND s.\`dedupeKey\` = t.\`dedupeKey\` WHERE t.\`contactId\` IN (${quote(cs)}) AND s.id IS NULL LIMIT 500`)).map((r) => r.id);
+      if (!extra.length) break;
+      const conv = (await q(`SELECT id FROM \`helpdeskConversation\` WHERE \`ticketId\` IN (${quote(extra)})`)).map((r) => r.id);
+      if (conv.length) { await q(`DELETE FROM \`helpdeskMessage\` WHERE \`conversationId\` IN (${quote(conv)})`); await q(`DELETE FROM \`helpdeskConversation\` WHERE id IN (${quote(conv)})`); }
+      await q(`DELETE FROM \`helpdeskTicket\` WHERE id IN (${quote(extra)})`);
+    }
+    if (cs.includes(String(t.id))) return;
+    if (cs.length) await q(`DELETE FROM \`helpdeskContact\` WHERE id IN (${quote(cs)})`);
+    for (const table of TABLES) await q(`INSERT INTO \`helpdesk${table}\` SELECT * FROM \`saved${table}\` WHERE \`${table === "Contact" ? "id" : table === "Message" ? "authorContactId" : "contactId"}\` = '${t.id}'`);
+  }
+  const quiet = async () => { if (!mysql) return; for (let k = 0; k < 120; k++) { const [r] = await q("SELECT count c FROM information_schema.innodb_metrics WHERE name = 'trx_rseg_history_len'"); if (Number(r.c) < 500) return; await Bun.sleep(500); } };
+  const pct = (s: number[], p: number) => s[Math.min(s.length - 1, Math.ceil(s.length * p) - 1)] ?? null;
+  const fs = await import("node:fs"); const out = `${O}/log/bench.jsonl`; const had = new Set((fs.existsSync(out) ? fs.readFileSync(out, "utf8") : "").split("\n").filter(Boolean).map((l) => JSON.parse(l).key));
+  const targets = await q("SELECT * FROM targets"); let turn = 0;
+  for (const size of sizes.split(",").map(Number)) for (let run = 1; run <= Number(runs); run++) {
+    const cells = [["A", 0], ["C", 0], ["A", 1], ["B", 1], ["C", 1], ["A", 2], ["B", 2], ["C", 2]] as [string, number][];
+    const shift = (run - 1) * 3 % cells.length;
+    for (const [variant, senders] of [...cells.slice(shift), ...cells.slice(0, shift)]) {
+      const key = [kind, v.v, ids, v.i, size, variant, senders, run].join("|"); if (had.has(key)) continue;
+      const mine = targets.filter((t) => Number(t.tickets) === size); for (const t of mine) await restore(t); await quiet();
+      const took: { from: number; to: number }[] = []; const errors: string[] = []; let running = true; turn++;
+      const known: any[] = []; for (let k = 0; k < 8; k++) { const email = `known-${crypto.randomUUID()}@example.com`; const r = await api.ingestHelpdeskTicket({ body: { email, subject: "S", body: "B", issueAccessToken: true } }); known.push({ email, token: r.accessToken, conversationId: r.conversation.id }); }
+      let neighbour = "";
+      const visitor = async (k: number) => { const { email, token, conversationId } = known[k]; const body = { subject: "S", body: "B" };
+        const requests = [() => api.ingestHelpdeskTicket({ body: { ...body, email: `${crypto.randomUUID()}@example.com` } }), () => api.ingestHelpdeskTicket({ body: { ...body, email: k === 0 && neighbour ? neighbour : email } }),
+          () => api.sendHelpdeskCustomerMessage({ body: { conversationId, body: "R" }, headers: new Headers({ "x-helpdesk-token": token }) }), () => api.sendHelpdeskMessage({ body: { conversationId, body: "R" }, headers })];
+        for (let r = k; running; r++) { const from = now(); await requests[r % 4]!().catch((e: any) => errors.push(code(e))); took.push({ from, to: now() }); } };
+      const all = known.map((_, k) => visitor(k)); await Bun.sleep(300);
+      const done: any[] = []; const sent: string[] = []; let filed = 0;
+      for (const t of mine) {
+        // Whoever is right before the contact in the index: with serial ids, whoever was created right before it.
+        neighbour = "";
+        const [near] = await q(`SELECT id, \`email\` FROM \`helpdeskContact\` WHERE \`scopeKey\` = '${own}' AND id < ${serial ? t.id : `'${t.id}'`} AND \`deletedAt\` IS NULL ORDER BY id DESC LIMIT 1`);
+        if (near) {
+          const k = `email:${await sha256(near.email)}`;
+          await q(`UPDATE \`helpdeskContact\` SET \`identityKey\` = CONCAT('old:', id), \`email\` = CONCAT('old-', id) WHERE \`identityKey\` = '${k}' AND id <> '${near.id}'`);
+          await q(`UPDATE \`helpdeskContact\` SET \`identityKey\` = '${k}' WHERE id = '${near.id}'`);
+          neighbour = near.email;
+        }
+        let go = true; let first = 0;
+        const send = Array.from({ length: senders }, async () => { while (go) await api.ingestHelpdeskTicket({ body: { email: t.email, subject: "S", body: "B" } }).then(() => { first++; filed++; }, (e: any) => { sent.push(code(e)); }); });
+        while (senders && first < 1) await Bun.sleep(1);
+        done.push(await workers[variant]!(String(t.id))); go = false; await Promise.all(send);
+      }
+      running = false; await Promise.all(all);
+      const during = took.filter((o) => done.some((d) => o.to > d.from && o.from < d.to)).map((o) => o.to - o.from).sort((a, b) => a - b); const lasted = done.map((d) => d.to - d.from).sort((a, b) => a - b);
+      const tally = (l: string[]) => Object.fromEntries([...new Set(l)].map((e) => [e, l.filter((x) => x === e).length]));
+      fs.appendFileSync(out, `${JSON.stringify({ key, server: `${kind} ${v.v}`, ids, iso: v.i, size, variant, senders, run, erasures: done.length, ok: done.filter((d) => !d.error).length, failed: tally(done.flatMap((d) => d.error ?? [])), ms: pct(lasted, 0.5), msMax: lasted.at(-1), n: during.length, p50: pct(during, 0.5), p95: pct(during, 0.95), p99: pct(during, 0.99), max: during.at(-1), over500: during.filter((x) => x > 500).length, errors: tally(errors), filed, sent: tally(sent) })}\n`);
+    }
+  }
+  process.exit();
+}
