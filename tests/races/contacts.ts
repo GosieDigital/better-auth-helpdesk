@@ -22,8 +22,10 @@ const seconds = Number(process.env.RACE_SECONDS ?? 120);
 // ticket of one of them. In a merge, the source is the contact that is locked first or second.
 // "erase-last" is the fifth attempt, after four that have missed a ticket. "own" is the contact's
 // account, which gets another address. "merge" merges somebody into the contact, "away" merges the
-// contact into somebody. "two" are two visitors, and "many" has 110 more merged contacts:
-// thousands of orders, so the erasure stops only at its locks, its first read and its commit there.
+// contact into somebody. "erase-mixed" knows every ticket but the one that somebody writes to, and
+// "forget" deletes an agent to whom that one and a known one are assigned. "two" are two visitors,
+// and "many" has 110 more merged contacts. These have thousands of orders, so there the erasure
+// stops only at its locks, its first read and its commit.
 const CASES = [
   ...["a", "b", "c"].flatMap((at) => [`erase reply ${at}`, `anonymize reply ${at}`]),
   "erase file c",
@@ -32,6 +34,9 @@ const CASES = [
     ...["reply a", "reply b", "reply c", "conversation c", "file c", "two c"],
     ...["token c", "address c", "own c", "merge c", "away c", "erase c", "many c"],
   ].map((write) => `erase-last ${write}`),
+  ...["reply a", "reply c", "conversation c", "forget a", "forget c"].map(
+    (write) => `erase-mixed ${write}`,
+  ),
   ...["first", "second"].flatMap((at) => [
     `merge file ${at}`,
     `merge file-target ${at}`,
@@ -78,10 +83,13 @@ if (process.env.RACE_KEYS && kind === "mysql") {
 const store = await repositoryOf(plain);
 const scope: HelpdeskScope = { type: "instance", id: "default" };
 const schedule = new Schedule(server);
+/** Forgetting a user has no transaction, so it stops at what it does with tickets. */
+let forgets = false;
 const writer = await gatedAuth(plain, options, overrides, (adapter) =>
-  gated(adapter, schedule, "writer", (method) =>
-    method === "begin" ? "write" : method === "commit" ? "commit" : null,
-  ),
+  gated(adapter, schedule, "writer", (method, model, inside) => {
+    if (forgets && !inside && model === "Ticket") return `${method} ${model}`;
+    return method === "begin" ? "write" : method === "commit" ? "commit" : null;
+  }),
 );
 const second = await gatedAuth(plain, options, overrides, (adapter) =>
   gated(adapter, schedule, "second", (method) =>
@@ -101,6 +109,8 @@ const deleter = await gatedAuth(plain, options, overrides, (adapter) =>
 let attempts = 0;
 let brief = false;
 let reads = 0;
+/** The one ticket that the erasure does not know. Without it, none is known. */
+let unknown: string | null = null;
 const last = await gatedAuth(
   plain,
   options,
@@ -117,7 +127,16 @@ const last = await gatedAuth(
       const stop = !brief || method === "commit" || reads === 0 || first;
       return stop ? step(method, model, inside) : null;
     }),
-  (own) => ({ ...own, tickets: { ...own.tickets, idsByContact: async () => [] } }),
+  (own) => ({
+    ...own,
+    tickets: {
+      ...own.tickets,
+      idsByContact: async (...of) => {
+        const all = (await own.tickets.idsByContact?.(...of)) ?? [];
+        return unknown === null ? [] : all.filter((id) => id !== unknown);
+      },
+    },
+  }),
 );
 const { headers } = await signUp(plain);
 
@@ -249,6 +268,16 @@ async function run(name: string, choice: number[]): Promise<Outcome> {
     if (newcomer !== a) people.push(newcomer);
     const ticketId = write === "many" ? await many(c) : (tickets[at] ?? "");
     let userId = "";
+    if (write === "forget") {
+      const { internalAdapter } = await plain.$context;
+      const user = { name: "Leaver", email: `leaver-${++n}@example.com` };
+      userId = String((await internalAdapter.createUser(user as never, undefined as never)).id);
+      for (const id of [ticketId, tickets.b]) {
+        await query(
+          `UPDATE \`helpdeskTicket\` SET \`assigneeId\` = '${userId}' WHERE id = '${id}'`,
+        );
+      }
+    }
     if (write === "own") {
       const { internalAdapter } = await plain.$context;
       const user = { name: "Own", email: c.email };
@@ -268,6 +297,7 @@ async function run(name: string, choice: number[]): Promise<Outcome> {
       many: await reply(ticketId),
       own: async () =>
         (await writer.$context).internalAdapter.updateUser(userId, { email: `new-${c.email}` }),
+      forget: async () => (await writer.$context).internalAdapter.deleteUser(userId),
       merge: () => merge(newcomer, c, other),
       away: () => merge(c, newcomer, other),
       erase: () =>
@@ -275,10 +305,12 @@ async function run(name: string, choice: number[]): Promise<Outcome> {
     };
     work = others[write] ?? (() => file(c, other));
     const mode = erase ? "erase" : "anonymize";
-    const { api } = operation === "erase-last" ? last : deleter;
+    const { api } = operation === "erase" || !erase ? deleter : last;
+    unknown = operation === "erase-mixed" ? ticketId : null;
     attempts = 0;
     reads = 0;
-    brief = ["two", "many"].includes(write);
+    forgets = write === "forget";
+    brief = ["two", "many", "forget"].includes(write);
     remove = () => api.deleteHelpdeskContact({ body: { contactId: c.id, mode }, headers });
   }
 
@@ -397,7 +429,8 @@ async function run(name: string, choice: number[]): Promise<Outcome> {
   for (const who of ["writer", "second"] as const) {
     if (!accepted.includes(out[who])) wrong.push(`${who}: ${out[who]}`);
   }
-  if (operation === "erase-last" && attempts < 5) wrong.push(`only ${attempts} attempts`);
+  if (["erase-last", "erase-mixed"].includes(operation ?? "") && attempts < 5)
+    wrong.push(`only ${attempts} attempts`);
   if (operation === "merge") {
     const before = trace.indexOf("writer:commit") < trace.indexOf("deletion:commit");
     const found = (await ticketsOf(target)).length;

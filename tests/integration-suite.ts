@@ -1439,6 +1439,66 @@ export function integrationSuite(
         expect(await store.contacts.findById(instanceScope, target.id)).toBeNull();
       }, 60_000);
 
+    test("the last attempt to erase takes along more than 100 conversations that a write adds to one ticket", async () => {
+      const store = await repository();
+      const { contact, file, headers } = await desk();
+      const { id: contactId } = await contact();
+      const { ticket } = await file(contactId);
+      const late: string[] = [];
+      const begun = Promise.withResolvers<void>();
+      const written = Promise.withResolvers<void>();
+      const erased = Promise.withResolvers<void>();
+      const writing = begun.promise.then(() =>
+        store.transaction(async (tx) => {
+          await tx.tickets.update(instanceScope, ticket.id, {});
+          for (let k = 0; k < 110; k++) {
+            const { id } = await tx.conversations.create(instanceScope, {
+              ticketId: ticket.id,
+              contactId,
+              channel: "late",
+              createdAt: new Date(),
+            });
+            late.push(id);
+            await tx.messages.create(instanceScope, {
+              conversationId: id,
+              authorType: "contact",
+              authorUserId: null,
+              authorContactId: contactId,
+              visibility: "public",
+              body: "Late",
+              createdAt: new Date(),
+              dedupeKey: crypto.randomUUID(),
+            });
+          }
+          written.resolve();
+          if (name.includes("SQLite")) return "waiting";
+          return Promise.race([
+            erased.promise.then(() => "erased"),
+            Bun.sleep(200).then(() => "waiting"),
+          ]);
+        }),
+      );
+      const erasing = instance({
+        repository: await lastAttempt(async () => {
+          begun.resolve();
+          await (name.includes("SQLite") ? writing : written.promise);
+        }),
+      });
+      await erasing.$context;
+      await repository();
+      await erasing.api
+        .deleteHelpdeskContact({ body: { contactId, mode: "erase" }, headers })
+        .finally(erased.resolve);
+      expect(await writing).toBe("waiting");
+      expect(late).toHaveLength(110);
+      expect(await store.tickets.findById(instanceScope, ticket.id)).toBeNull();
+      for (const conversationId of late) {
+        const page = { conversationId, limit: 5, order: "asc" } as const;
+        expect((await store.messages.list(instanceScope, page)).items).toEqual([]);
+        expect(await store.conversations.findById(instanceScope, conversationId)).toBeNull();
+      }
+    }, 60_000);
+
     for (const when of ["before it", "at the same time"] as const) {
       test(`the last attempt to erase, and the contact's account gets another address ${when}`, async () => {
         const store = await repository();
