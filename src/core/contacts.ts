@@ -72,7 +72,11 @@ export function createContactOperations(
       // Always in the same order, so that A into B and B into A do not wait for each other.
       for (const { id, version } of [source, target].sort((a, b) => (a.id < b.id ? -1 : 1))) {
         // Changed, merged or deleted since: not what the caller and the hook decided about.
-        if (!(await tx.contacts.lock(scope, id, { version }))) {
+        const { contacts } = tx;
+        const held = contacts.hold
+          ? await contacts.hold(scope, id, { version })
+          : await contacts.lock(scope, id, { version });
+        if (!held) {
           throw new HelpdeskError("CONTACT_CONFLICT");
         }
       }
@@ -210,21 +214,40 @@ export function createContactOperations(
         }),
       );
       const now = new Date();
-      await commit(access, now, async (tx, emit) => {
-        // We never leave anything with a merged contact, but 0.0.2 files for them if it still runs.
-        // Before any read, for the reason that `erase` gives.
-        for (const { id } of merged) {
-          await tx.accessTokens.deleteByContact(scope, id);
-          if (mode === "erase") await tx.tickets.reassignContact(scope, id, contact.id);
+      const erase = mode === "erase";
+      let ticketIds: string[] | undefined;
+      // Without `hold`, everything is locked and moved by contact, as in 0.0.3.
+      if (erase && repository.contacts.hold && repository.tickets.idsByContact) {
+        ticketIds = [];
+        for (const { id } of [contact, ...merged]) {
+          ticketIds.push(...(await repository.tickets.idsByContact(scope, id)));
         }
-        const deleted =
-          mode === "erase"
-            ? await tx.contacts.erase(scope, contact.id)
-            : await tx.contacts.anonymize(scope, contact.id, now);
+      }
+      await commit(access, now, async (tx, emit) => {
+        // We never leave anything with a merged contact, but 0.0.2 files for them if it still
+        // runs. Before any read, for the reason that `erase` gives.
+        for (const { id } of erase && !ticketIds ? merged : []) {
+          await tx.accessTokens.deleteByContact(scope, id);
+          await tx.tickets.reassignContact(scope, id, contact.id);
+        }
+        const deleted = erase
+          ? await tx.contacts.erase(scope, contact.id, ticketIds)
+          : await tx.contacts.anonymize(scope, contact.id, now);
         if (deleted === null) throw new HelpdeskError("CONTACT_NOT_FOUND");
         // Merges only ever add. Nobody has been asked about one that came in meanwhile.
-        if (deleted !== merged.length) throw new HelpdeskError("CONTACT_CONFLICT");
-        if (mode === "anonymize") await tx.accessTokens.deleteByContact(scope, contact.id);
+        let complete = deleted === merged.length;
+        // A repository may have missed what was filed after we had looked. This finds it, unless its
+        // transaction cannot see it either, because it has read before it locked the contact.
+        for (const { id } of ticketIds ? [contact, ...merged] : []) {
+          const { tickets } = tx;
+          if (!tickets.idsByContact)
+            throw new Error("A transaction needs tickets.idsByContact too");
+          complete &&= (await tickets.idsByContact(scope, id)).length === 0;
+        }
+        if (!complete) throw new HelpdeskError("CONTACT_CONFLICT");
+        for (const { id } of erase ? [] : [contact, ...merged]) {
+          await tx.accessTokens.deleteByContact(scope, id);
+        }
         emit({ type: "contact.deleted", data: { contactId: contact.id, mode } });
       });
     },

@@ -63,18 +63,28 @@ export function createHelpdeskService(deps: ServiceDeps) {
 
   /** Replays the first result of an idempotent write, including when two requests race. */
   async function idempotent<T>(
+    actor: HelpdeskActor,
     key: string | undefined,
     replay: () => Promise<T | null>,
     run: () => Promise<T>,
   ): Promise<T> {
     if (key === undefined) return run();
-    const previous = await replay();
+    const again = async () => {
+      const found = await replay();
+      const { authorUserId } = authorOf(actor);
+      // Another request has stored it. This one only reads, and a deleted user reads nothing.
+      if (found && authorUserId && !(await directory.userId(authorUserId))) {
+        throw new HelpdeskError("HELPDESK_UNAUTHORIZED");
+      }
+      return found;
+    };
+    const previous = await again();
     if (previous) return previous;
     try {
       return await run();
     } catch (error) {
       // Any error: the winner may have been followed by a change that now rejects this one.
-      const winner = await replay();
+      const winner = await again();
       if (winner) return winner;
       throw error;
     }
@@ -343,6 +353,36 @@ export function createHelpdeskService(deps: ServiceDeps) {
   }
 
   /**
+   * For a write that names its author, who may have been deleted meanwhile. What is stored is
+   * stored: from there on this never rejects, and only cleans up.
+   */
+  async function forgetAuthor<T extends { ticket: Ticket; message?: Message }>(
+    actor: HelpdeskActor,
+    write: Promise<T>,
+  ): Promise<T> {
+    const { authorUserId: id } = authorOf(actor);
+    if (!id) return write;
+    const result = await write.catch((error: unknown) => ({ error }));
+    let gone = false;
+    try {
+      gone = !(await directory.userId(id));
+      // After an error too: the database may have stored it, and only its answer was lost.
+      if (gone) await repository.forgetUser(id);
+    } catch (error) {
+      deps.logError("Could not look for the author of a ticket or message", error);
+    }
+    // A foreign key refuses an author who is gone.
+    if ("error" in result) throw gone ? new HelpdeskError("HELPDESK_UNAUTHORIZED") : result.error;
+    if (!gone) return result;
+    const { message, ticket } = result;
+    return {
+      ...result,
+      ...(message && { message: { ...message, authorUserId: null } }),
+      ticket: ticket.assigneeId === id ? { ...ticket, assigneeId: null } : ticket,
+    };
+  }
+
+  /**
    * For a write that assigns. The user may have been deleted since we asked. With a foreign key the
    * write fails then; without one it leaves an id behind that nobody removes any more.
    */
@@ -353,7 +393,7 @@ export function createHelpdeskService(deps: ServiceDeps) {
     if (!assigneeId) return write;
     const result = await write.catch((error: unknown) => ({ error }));
     if (!(await directory.userId(assigneeId))) {
-      await repository.transaction((tx) => tx.forgetUser(assigneeId));
+      await repository.forgetUser(assigneeId);
       throw new HelpdeskError("INVALID_ASSIGNEE");
     }
     if ("error" in result) throw result.error;
@@ -387,6 +427,7 @@ export function createHelpdeskService(deps: ServiceDeps) {
           : await toSenderKey(scope, sender, idempotencyKey);
 
       const filed = idempotent(
+        actor,
         idempotencyKey,
         async () => {
           // 0.0.2 used the key of the contact for mail too.
@@ -485,7 +526,7 @@ export function createHelpdeskService(deps: ServiceDeps) {
           return withCounter(scope, attempt);
         },
       );
-      return checkAssignee(assigneeId, filed);
+      return forgetAuthor(actor, filed);
     },
 
     getTicket: (access: HelpdeskAccess, ticketId: string) => loadTicket(access, ticketId),
@@ -604,7 +645,8 @@ export function createHelpdeskService(deps: ServiceDeps) {
         idempotencyKey,
       );
 
-      return idempotent(
+      const sent = idempotent(
+        actor,
         idempotencyKey,
         async () => {
           const message = await repository.messages.findByDedupeKey(scope, dedupeKey);
@@ -662,6 +704,7 @@ export function createHelpdeskService(deps: ServiceDeps) {
           });
         },
       );
+      return forgetAuthor(actor, sent);
     },
 
     async listMessages(

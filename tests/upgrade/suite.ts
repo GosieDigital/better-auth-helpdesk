@@ -5,6 +5,8 @@ import { multiTenant, singleTenant, type Version } from "./options.js";
 
 /** Once per instance: an ORM adapter belongs to the first options it is given. */
 export type Connect = () => BetterAuthOptions["database"];
+/** 0.0.2 has no ticket numbers, and no contact versions. */
+const NUMBERED = process.env.PUBLISHED_VERSION !== "0.0.2";
 const MODELS = ["Contact", "Ticket", "Conversation", "Message", "AccessToken", "Outbox"].map(
   (name) => `helpdesk${name}`,
 );
@@ -138,7 +140,7 @@ export async function verify(connect: Connect, before: Before) {
   const [first = "", second = "", third = "", , mailed = "", byAgent = ""] = before.tickets;
   const path = `/helpdesk/customer/ticket/get?ticketId=${first}`;
   const opened = await http(auth, "GET", path, { headers: token });
-  expect([opened.status, opened.json.number]).toEqual([200, null]);
+  expect([opened.status, opened.json.number]).toEqual([200, NUMBERED ? 1 : null]);
   const { messageId, ...reply } = before.reply;
   const again = await http(auth, "POST", "/helpdesk/customer/message/send", {
     headers: token,
@@ -162,14 +164,16 @@ export async function verify(connect: Connect, before: Before) {
     body: { email: "stranger@example.com", subject: "New", body: "B" },
   });
   const filedByPrevious = [String(late.ticket.id), String(stranger.ticket.id)];
-  for (const id of filedByPrevious) expect((await get(id)).number).toBeNull();
+  const given: unknown[] = [];
+  for (const id of filedByPrevious) given.push((await get(id)).number);
+  expect(given).toEqual(NUMBERED ? [7, 8] : [null, null]);
 
   // Numbers: by age, for each scope from 1, and only once.
   const run = () => api.numberHelpdeskTickets({ body: { limit: 3 } });
   const progress = [];
   do progress.push(await run());
   while (!progress.at(-1)?.done);
-  expect(progress.map(({ numbered }) => numbered)).toEqual([3, 3, 3, 1]);
+  expect(progress.map(({ numbered }) => numbered)).toEqual(NUMBERED ? [0] : [3, 3, 3, 1]);
   const numbers = [];
   for (const id of [...before.tickets, ...filedByPrevious]) numbers.push((await get(id)).number);
   expect(numbers).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
@@ -212,7 +216,7 @@ export async function verify(connect: Connect, before: Before) {
 
 /**
  * A database that this version created with Better Auth's own migration. This version works on it.
- * 0.0.2 cannot add contacts until `version` has a default, as docs/UPGRADING.md says.
+ * So does 0.0.3. 0.0.2 cannot add contacts until `version` has a default, as docs/UPGRADING.md says.
  */
 export async function verifyFresh(connect: Connect, setDefault?: () => Promise<unknown>) {
   const { api } = open("current", connect).auth;
@@ -233,6 +237,7 @@ export async function verifyFresh(connect: Connect, setDefault?: () => Promise<u
 
   const file = (email: string) =>
     open("published", connect).auth.api.ingestHelpdeskTicket({ body: mail(email) });
+  if (NUMBERED) return expect((await file("three@example.com")).ticket.number).toBe(3);
   await expect(file("three@example.com")).rejects.toThrow(/version/);
   if (!setDefault) return;
   await setDefault();

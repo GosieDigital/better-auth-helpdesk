@@ -2,11 +2,13 @@ import { afterAll, expect, test } from "bun:test";
 import { betterAuth } from "better-auth";
 import { getMigrations } from "better-auth/db/migration";
 import { Pool } from "pg";
+import { deletedUsersTest } from "./deleted-users.js";
 import { signUp } from "./harness.js";
 import { integrationOptions, organizationOptions } from "./integration-options.js";
 import { integrationSuite } from "./integration-suite.js";
 import { organizationSuite } from "./organization-suite.js";
 import { CLEANUP_POSTGRES, tokenCleanupTest } from "./token-cleanup.js";
+import { waitsTest } from "./waits.js";
 
 // Not part of `bun test tests`: needs a server. Fails rather than skips without one, so
 // a green run always means PostgreSQL was tested. Works in its own schemas.
@@ -73,6 +75,59 @@ for (const generateId of [undefined, "uuid", "serial"] as const) {
     ]);
   });
 }
+
+for (const generateId of [undefined, "serial"] as const) {
+  const schema = `helpdesk_test_waits_${generateId ?? "default"}_${Date.now()}`;
+  const connect = (more = "") =>
+    new Pool({ connectionString, options: `-c search_path=${schema}${more}` });
+  const [holder, others] = [connect(), connect(" -c lock_timeout=1000")];
+  await holder.query(`CREATE SCHEMA ${schema}`);
+  afterAll(async () => {
+    await holder.query(`DROP SCHEMA ${schema} CASCADE`);
+    await Promise.all([holder.end(), others.end()]);
+  });
+  await (await getMigrations(integrationOptions(holder, {}, generateId))).runMigrations();
+  const query = async (text: string) => (await holder.query(text.replaceAll("`", '"'))).rows;
+  waitsTest(`PostgreSQL, ${generateId ?? "default"} ids`, { holder, others, query }, generateId);
+}
+
+const users = `helpdesk_test_users_${Date.now()}`;
+const usersPool = new Pool({ connectionString, options: `-c search_path=${users}` });
+await usersPool.query(`CREATE SCHEMA ${users}`);
+afterAll(async () => {
+  await usersPool.query(`DROP SCHEMA ${users} CASCADE`);
+  await usersPool.end();
+});
+await (await getMigrations(integrationOptions(usersPool))).runMigrations();
+for (const table of ["helpdeskContact", "helpdeskTicket", "helpdeskMessage"]) {
+  const { rows } = await usersPool.query(
+    `SELECT conname FROM pg_constraint WHERE contype = 'f' AND conrelid = '"${table}"'::regclass AND confrelid = '"user"'::regclass`,
+  );
+  for (const { conname } of rows) {
+    await usersPool.query(`ALTER TABLE "${table}" DROP CONSTRAINT "${conname}"`);
+  }
+}
+deletedUsersTest("PostgreSQL without foreign keys", usersPool, {
+  kind: "postgres",
+  run: (text, values = []) => usersPool.query(text.replaceAll("`", '"').replace("?", "$1"), values),
+});
+
+test("the indexes of docs/UPGRADING.md are those of the migration", async () => {
+  const guide = await Bun.file("docs/UPGRADING.md").text();
+  const statements = guide.match(/^CREATE INDEX CONCURRENTLY .*;$/gm) ?? [];
+  expect(statements).toHaveLength(9);
+  const planned = async () => {
+    const plan = await getMigrations(integrationOptions(usersPool));
+    return [plan.toBeCreated.length, plan.toBeAdded.length, plan.toBeAddedIndexes.length];
+  };
+  expect(await planned()).toEqual([0, 0, 0]);
+  for (const sql of statements) {
+    await usersPool.query(`DROP INDEX ${sql.match(/"\w+_idx"/)?.[0]}`);
+  }
+  expect(await planned()).toEqual([0, 0, 9]);
+  for (const sql of statements) await usersPool.query(sql);
+  expect(await planned()).toEqual([0, 0, 0]);
+});
 
 test("ids from before a switch to UUIDs keep working", async () => {
   const schema = `helpdesk_test_switched_${Date.now()}`;

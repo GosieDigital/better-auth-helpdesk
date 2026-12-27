@@ -48,6 +48,7 @@
     "test": "bun test tests",
     "test:postgres": "bun test ./tests/postgres.integration.ts",
     "test:mysql": "bun test ./tests/mysql.integration.ts",
+    "test:races": "bash scripts/races.sh",
     "test:orm": "bash scripts/orm.sh",
     "test:upgrade": "bash scripts/upgrade.sh",
     "test:package": "bash scripts/package-smoke.sh",

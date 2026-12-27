@@ -44,6 +44,34 @@ contract tests do.
   contacts of an account whose address changes get the new one later, with the next ticket or token.
 - When an account's address changes, `contacts.lock`, `accessTokens.deleteByContact`, `contacts.update` and once more
   `accessTokens.deleteByContact` run in one transaction, in this order.
+- **New and optional, all or none:** `contacts.hold`, `tickets.idsByContact`, and `ticketIds` as the third argument of
+  `contacts.erase`. They let MySQL delete and merge without locking gaps between rows.
+  - **`hold(scope, id, guard)`** locks a contact as `lock` does, under the same conditions, until the transaction ends. It
+    returns whether it did, and **must not read:** on MySQL, the first read of a transaction decides what it sees.
+  - **`hold` is the switch.** Without it, merging and erasing call your methods as in 0.0.3, and `idsByContact` is not asked.
+  - With `hold` and `idsByContact`, an erasure no longer moves the tickets of merged contacts before. `erase` gets the
+    ids of all of them, and has to delete these tickets too.
+  - **`ticketIds` is a hint, not the truth.** Somebody may have filed since, and that ticket is not in the list. Your `erase`
+    must do one of two things with it:
+    - **delete it as well, with everything in it,** also what was committed after your first read. Lock it first. On MySQL, a
+      plain read does not show such rows, and [DATABASE-DESIGN.md](DATABASE-DESIGN.md#two-rules-for-whoever-changes-this) says how we do it.
+    - **return -1.** The caller rolls back and answers `CONTACT_CONFLICT`. Nothing is deleted, and it can be tried again. If somebody
+      files without pause, it may never succeed.
+  - **Never leave a ticket, conversation, message or token behind and return a count.** After `erase`, the plugin asks
+    `idsByContact` for the contact and all merged into it, in the same transaction. If that finds a ticket, it rolls back and answers `CONTACT_CONFLICT`. If
+    the transaction's repository has no `idsByContact`, the erasure fails.
+  - **That check is a safety net and does not replace the order of locks.** It sees what your transaction can see. If you read
+    before you lock the contact, MySQL shows neither you nor the check what was filed meanwhile. And it **cannot** find
+    conversations, messages or tokens whose ticket is gone. Foreign keys can.
+  - **Without `hold`, `reassignContact` and `deleteByContact` have to write by contact and not read first,** as those of 0.0.3
+    did. Otherwise MySQL can leave a ticket or a token with a merged contact. Ours read first, so do not wrap ours and leave out `hold`.
+  - **If you wrap our repository, pass on every argument.** If you leave out `ticketIds`, everything is still deleted, but on
+    MySQL others may have to wait.
+  - `lock` has not changed.
+- **`forgetUser` is no longer called inside of `transaction`,** so that each of its steps sees what is committed by then. If
+  yours has to be all or nothing, open a transaction in it. It must also repeat what lost a deadlock, for example against
+  an erasure. Your `transaction` no longer does that for it.
+- `anonymize` is now called before `accessTokens.deleteByContact`, not after it.
 
 ## Realtime
 

@@ -116,6 +116,93 @@ export function organizationSuite(
       }
     });
 
+    test("what one organization does to the same people leaves another's rows as they were", async () => {
+      const auth = instance({ customers: { allowAnonymous: true, canSubmit: () => true } });
+      const { api } = auth;
+      const adapter = (await auth.$context).adapter as unknown as DBAdapter;
+      const [mine, theirs] = [await setup(), await setup()];
+      const account = await signUp(auth);
+      const agent = await signUp(auth);
+      const emails = [account.email, "one@example.com", "two@example.com"];
+      const contacts: Record<string, string[]> = {};
+      const file = (organizationId: string, email: string, idempotencyKey: string) =>
+        api.ingestHelpdeskTicket({
+          body: {
+            organizationId,
+            email,
+            subject: "S",
+            body: "B",
+            idempotencyKey,
+            issueAccessToken: true,
+          },
+        });
+      for (const { org, organizationId, owner } of [mine, theirs]) {
+        await org.join("admin", agent);
+        await api.createHelpdeskCustomerTicket({
+          body: { organizationId, subject: "Own", body: "B" },
+          headers: account.headers,
+        });
+        const ids: string[] = [];
+        for (const email of emails) {
+          const { ticket } = await file(organizationId, email, `same-key-${email}`);
+          if (!ids.includes(String(ticket.contactId))) ids.push(String(ticket.contactId));
+          await api.assignHelpdeskTicket({
+            body: { organizationId, ticketId: ticket.id, assigneeId: agent.id },
+            headers: owner.headers,
+          });
+        }
+        contacts[organizationId] = ids;
+      }
+      const rows = async () => {
+        const all: Record<string, unknown[]> = {};
+        for (const model of ["Contact", "Ticket", "Conversation", "Message", "AccessToken"]) {
+          const found = await adapter.findMany<{ id: string }>({
+            model: `helpdesk${model}`,
+            where: [{ field: "scopeKey", value: `organization:${theirs.organizationId}` }],
+            limit: 1000,
+          });
+          all[model] = found.sort((a, b) => (String(a.id) < String(b.id) ? -1 : 1));
+        }
+        return JSON.stringify(all);
+      };
+      const before = await rows();
+      const { organizationId, owner } = mine;
+      const { headers } = owner;
+      const [first = "", second = "", third = ""] = contacts[organizationId] ?? [];
+      await api.updateHelpdeskContact({
+        body: { organizationId, contactId: second, email: `${crypto.randomUUID()}@example.com` },
+        headers,
+      });
+      expect(await rows()).toBe(before);
+      await api.mergeHelpdeskContacts({
+        body: { organizationId, sourceId: second, targetId: third },
+        headers,
+      });
+      expect(await rows()).toBe(before);
+      await api.deleteHelpdeskContact({
+        body: { organizationId, contactId: first, mode: "anonymize" },
+        headers,
+      });
+      expect(await rows()).toBe(before);
+      const mineLeft = await api.listHelpdeskContacts({ query: { organizationId }, headers });
+      for (const contactId of [first, ...mineLeft.items.map(({ id }) => id)]) {
+        await api.deleteHelpdeskContact({
+          body: { organizationId, contactId, mode: "erase" },
+          headers,
+        });
+      }
+      expect(await rows()).toBe(before);
+      const { items } = await api.listHelpdeskContacts({ query: { organizationId }, headers });
+      expect(items).toEqual([]);
+      // The key of somebody else in another organization still finds what is stored there.
+      const again = await file(
+        theirs.organizationId,
+        "two@example.com",
+        "same-key-two@example.com",
+      );
+      expect(before).toContain(String(again.ticket.id));
+    });
+
     describe("a ticket change that was under way", () => {
       type Way = "assigned" | "team" | "admin";
       const ALL = ["update", "assign"] as const;
